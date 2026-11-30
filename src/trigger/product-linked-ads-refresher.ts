@@ -269,22 +269,43 @@ export async function recheckProductLinkedAds(
           const allDivs = Array.from(document.querySelectorAll("div"));
 
           // 1. PRIORITY: Modal Dialog (Meta opens a dialog when loading ?id=...)
-          const modalContainers = allDivs.filter((d) => {
-            const text = d.innerText || "";
-            return (
-              (text.includes("Lien vers la publicité") ||
-                text.includes("Cette publicité provient d’une URL") ||
-                text.includes("This ad has multiple versions") ||
-                text.includes("Link to ad")) &&
-              (text.includes(targetId) ||
-                text.includes("ID dans la bibliothèque") ||
-                text.includes("Library ID"))
-            );
-          });
+          const dialogEl = document.querySelector<HTMLElement>('[role="dialog"]');
+          if (dialogEl) {
+            const dialogText = dialogEl.innerText || "";
+            if (
+              dialogText.includes(targetId) ||
+              dialogText.includes("ID dans la bibliothèque") ||
+              dialogText.includes("Library ID")
+            ) {
+              targetCard = dialogEl;
+            }
+          }
 
-          if (modalContainers.length > 0) {
-            modalContainers.sort((a, b) => (b.innerText || "").length - (a.innerText || "").length);
-            targetCard = modalContainers[0];
+          if (!targetCard) {
+            const modalContainers = allDivs.filter((d) => {
+              const text = d.innerText || "";
+              return (
+                (text.includes("Lien vers la publicité") ||
+                  text.includes("Cette publicité provient d’une URL") ||
+                  text.includes("This ad has multiple versions") ||
+                  text.includes("Link to ad")) &&
+                (text.includes(targetId) ||
+                  text.includes("ID dans la bibliothèque") ||
+                  text.includes("Library ID"))
+              );
+            });
+
+            if (modalContainers.length > 0) {
+              modalContainers.sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+              targetCard =
+                modalContainers.find(
+                  (d) =>
+                    (d.innerText || "").length >= 80 &&
+                    d.querySelector('img[src*="fbcdn"], img[src*="scontent"], video') !== null
+                ) ||
+                modalContainers.find((d) => (d.innerText || "").length >= 80) ||
+                modalContainers[0];
+            }
           }
 
           // 2. FALLBACK: Ad card container strictly containing targetId in visible text

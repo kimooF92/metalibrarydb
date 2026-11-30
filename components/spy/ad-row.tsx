@@ -5,7 +5,8 @@ import Link from "next/link";
 import { Ad, ScrapedProduct } from "@/types";
 import { resolveDestinationUrl, getCleanDomain } from "@/lib/utils";
 import { calculateWinnerScore } from "@/lib/winner-score";
-import { isFbCdnUrlExpired, isGenuineVideoUrl } from "@/lib/fb-cdn";
+import { isFbCdnUrlExpired, isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { getProxiedImageUrl, getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { ImagePreviewModal } from "./image-preview-modal";
 import { ProductClusterModal } from "./product-cluster-modal";
@@ -127,16 +128,12 @@ export function AdRow({ ad, onArchiveToggle, onExcludeBrand, onMediaRefreshed }:
       }
     }
 
-    // Auto-refresh strictly when modal is opened AND media CDN link is expired
-    const vid = latestAd.mediaUrls?.find(isGenuineVideoUrl) || null;
-    const thumb = latestAd.signedThumbnailUrl || latestAd.thumbnailUrl || (latestAd.mediaUrls?.[0] ?? null);
-    const isVidExpired = vid ? isFbCdnUrlExpired(vid) : false;
-    const isImgExpired = thumb ? isFbCdnUrlExpired(thumb) : false;
-    const isExpired = isVidExpired || isImgExpired || imgError;
+    // Auto-refresh strictly when modal is opened AND media CDN link is expired or errored
+    const { isExpired } = getAdMediaExpirationStatus(latestAd);
 
-    if (isExpired && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
+    if ((isExpired || imgError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
       hasAutoRefreshedRef.current = true;
-      handleRefreshMedia();
+      handleRefreshMedia(undefined, { force: imgError });
     }
   };
 
@@ -162,29 +159,24 @@ export function AdRow({ ad, onArchiveToggle, onExcludeBrand, onMediaRefreshed }:
     }
   };
 
-  const handleRefreshMedia = async (e?: React.MouseEvent) => {
+  const handleRefreshMedia = async (
+    e?: React.MouseEvent,
+    options?: { force?: boolean }
+  ) => {
     e?.stopPropagation();
+    if (isRefreshingMedia) return;
     setIsRefreshingMedia(true);
     try {
-      const res = await fetch(`/api/spy/ads/${currentAd.id}/refresh`, { method: "POST" });
-      const contentType = res.headers.get("content-type") || "";
+      const force = options?.force ?? true;
+      const data = await requestAdMediaRefresh(currentAd.id, { force });
 
-      if (!contentType.includes("application/json")) {
-        showToast({
-          type: "error",
-          title: "Refresh Error",
-          message: `Server temporary error (${res.status}). Click 'Watch on Meta Ad Library' to view.`,
-        });
-        return;
-      }
-
-      const data = await res.json();
       if (data.success && data.ad) {
-        setCurrentAd(data.ad);
-        setIsArchived(Boolean(data.ad.isArchived));
+        const mergedAd = mergeRefreshedAd(currentAd, data.ad);
+        setCurrentAd(mergedAd);
+        setIsArchived(Boolean(mergedAd.isArchived));
         setImgError(false);
         setIsProxied(false);
-        onMediaRefreshed?.(data.ad);
+        onMediaRefreshed?.(mergedAd);
 
         if (data.isActive === false) {
           showToast({

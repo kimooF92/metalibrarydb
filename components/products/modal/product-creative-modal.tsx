@@ -67,15 +67,19 @@ export function ProductCreativeView({
   const [copiedCopy, setCopiedCopy] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [videoError, setVideoError] = useState(false);
+  const [imgError, setImgError] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const autoRefreshedErrorKeyRef = useRef<string | null>(null);
 
   // Reset transient states on ad switch
   useEffect(() => {
     setIsCaptionExpanded(false);
     setVideoError(false);
+    setImgError(false);
     setCurrentTime(0);
+    autoRefreshedErrorKeyRef.current = null;
   }, [ad?.id]);
 
   // Calculate ad duration in days
@@ -113,6 +117,29 @@ export function ProductCreativeView({
   const activeVideo = videoUrl && !isVideoExpired && !videoError ? videoUrl : null;
   const rawThumbnail = ad?.signedThumbnailUrl || ad?.thumbnailUrl || ad?.mediaUrls?.[0] || null;
   const smartThumbnail = rawThumbnail ? getSmartMediaUrl(rawThumbnail) : null;
+  const isImageExpired = !activeVideo && rawThumbnail ? isFbCdnUrlExpired(rawThumbnail) : false;
+  const needsMediaRefresh = isVideoExpired || videoError || isImageExpired || imgError;
+
+  // Reset error states when refreshed media URLs arrive
+  useEffect(() => {
+    setVideoError(false);
+    setImgError(false);
+  }, [videoUrl, rawThumbnail]);
+
+  // Auto-refresh once when media fails to load at runtime (e.g. 403 before oe expires)
+  useEffect(() => {
+    if (!onRefreshMedia || !ad?.id) return;
+    if (!videoError && !imgError) return;
+
+    const mediaKey = `${ad.id}:${videoUrl || ""}:${rawThumbnail || ""}:${videoError}:${imgError}`;
+    if (isRefreshingMedia) {
+      autoRefreshedErrorKeyRef.current = mediaKey;
+      return;
+    }
+    if (autoRefreshedErrorKeyRef.current === mediaKey) return;
+    autoRefreshedErrorKeyRef.current = mediaKey;
+    void onRefreshMedia(ad);
+  }, [ad, videoUrl, rawThumbnail, videoError, imgError, isRefreshingMedia, onRefreshMedia]);
 
   const isArchived = Boolean(ad?.isArchived || ad?.isActive === false);
 
@@ -414,22 +441,24 @@ export function ProductCreativeView({
 
             {/* Media Container (Portrait 9:16 or Square) */}
             <div className="relative aspect-[4/5] sm:aspect-square w-full bg-slate-950 flex items-center justify-center overflow-hidden">
-              {/* Expired Token Notice */}
-              {isVideoExpired && (
+              {/* Expired / Failed Media Notice */}
+              {needsMediaRefresh && (
                 <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between p-2 rounded-lg bg-amber-950/90 border border-amber-600/40 text-amber-200 text-[11px] backdrop-blur-md">
                   <div className="flex items-center gap-1.5 truncate">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="truncate">Media CDN link expired</span>
+                    <span className="truncate">
+                      {isVideoExpired || videoError ? "Video CDN link expired" : "Media CDN link expired"}
+                    </span>
                   </div>
                   {onRefreshMedia && (
                     <button
                       type="button"
                       onClick={() => onRefreshMedia(ad)}
                       disabled={isRefreshingMedia}
-                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold border border-amber-400/30 flex items-center gap-1 cursor-pointer shrink-0"
+                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold border border-amber-400/30 flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
                     >
                       <RotateCw className={cn("w-3 h-3", isRefreshingMedia && "animate-spin")} />
-                      <span>Refresh</span>
+                      <span>{isRefreshingMedia ? "Refreshing..." : "Refresh"}</span>
                     </button>
                   )}
                 </div>
@@ -456,6 +485,7 @@ export function ProductCreativeView({
                   unoptimized
                   referrerPolicy="no-referrer"
                   className="object-contain"
+                  onError={() => setImgError(true)}
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center gap-2 text-slate-600">

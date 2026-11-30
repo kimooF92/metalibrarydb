@@ -20,6 +20,9 @@ import type { FreshWinnerProduct, Ad } from "@/types";
 import { formatPrice } from "@/lib/format-price";
 import { useWorkspace } from "@/components/workspace-context";
 import { AdTranscriptViewer } from "./ad-transcript-viewer";
+import { isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { getSmartMediaUrl } from "@/lib/image-proxy-url";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 
 interface ProductCreativesDrawerProps {
   product: FreshWinnerProduct | null;
@@ -41,6 +44,21 @@ export function ProductCreativesDrawer({
   const [filterType, setFilterType] = useState<"all" | "video" | "image">("all");
 
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const autoRefreshedIdsRef = useRef<Set<string>>(new Set());
+
+  const refreshDrawerAd = useCallback(async (targetAd: Ad, force = false) => {
+    if (!targetAd?.id) return;
+    try {
+      const data = await requestAdMediaRefresh(targetAd.id, { force });
+      if (data.success && data.ad) {
+        setAds((prev) =>
+          prev.map((a) => (a.id === targetAd.id ? mergeRefreshedAd(a, data.ad!) : a))
+        );
+      }
+    } catch {
+      // Keep existing preview if refresh fails
+    }
+  }, []);
 
   // Fetch all ads linked to this product from existing /api/spy/ads
   const fetchAds = useCallback(async (productId: string) => {
@@ -52,17 +70,28 @@ export function ProductCreativesDrawer({
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setAds(data.ads || data.items || []);
+      const loadedAds: Ad[] = data.ads || data.items || [];
+      setAds(loadedAds);
+
+      // Refresh up to 3 expired ads automatically when opening the creative portfolio drawer
+      const expiredAds = loadedAds
+        .filter((a) => a.id && !autoRefreshedIdsRef.current.has(a.id) && getAdMediaExpirationStatus(a).isExpired)
+        .slice(0, 3);
+      for (const expiredAd of expiredAds) {
+        autoRefreshedIdsRef.current.add(expiredAd.id);
+        void refreshDrawerAd(expiredAd, false);
+      }
     } catch (err: any) {
       console.error("Failed to load product creatives:", err);
       setError("Failed to load creative angles. Please retry.");
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [refreshDrawerAd]);
 
   useEffect(() => {
     if (isOpen && product?.id) {
+      autoRefreshedIdsRef.current.clear();
       fetchAds(product.id);
     } else {
       setAds([]);
@@ -243,12 +272,14 @@ export function ProductCreativesDrawer({
             </div>
           ) : (
             filteredAds.map((ad, idx) => {
-              const isVideo =
-                ad.mediaType === "video" ||
-                Boolean(ad.mediaUrls?.some((u) => u.includes(".mp4")));
-              const mediaUrl =
-                (ad.mediaUrls && ad.mediaUrls.length > 0 ? ad.mediaUrls[0] : null) ||
-                ad.thumbnailUrl;
+              const videoUrl = ad.mediaUrls?.find(isGenuineVideoUrl) || null;
+              const isVideo = ad.mediaType === "video" || Boolean(videoUrl);
+              const imageUrl =
+                ad.signedThumbnailUrl ||
+                ad.thumbnailUrl ||
+                ad.mediaUrls?.find((u) => !isGenuineVideoUrl(u)) ||
+                null;
+              const smartThumb = imageUrl ? getSmartMediaUrl(imageUrl) : null;
               const metaLibraryUrl = `https://www.facebook.com/ads/library/?id=${encodeURIComponent(
                 ad.adArchiveId
               )}`;
@@ -260,21 +291,35 @@ export function ProductCreativesDrawer({
                 >
                   {/* Media Preview Box */}
                   <div className="relative w-full md:w-48 aspect-4/3 md:aspect-square rounded-lg overflow-hidden bg-muted/60 shrink-0 border border-border/80">
-                    {isVideo && mediaUrl?.includes(".mp4") ? (
+                    {videoUrl ? (
                       <video
                         id={`video-player-${ad.id}`}
-                        src={mediaUrl}
-                        poster={ad.thumbnailUrl || undefined}
+                        src={videoUrl}
+                        poster={smartThumb || undefined}
                         controls
                         playsInline
+                        {...({ referrerPolicy: "no-referrer" } as any)}
                         className="w-full h-full object-cover"
+                        onError={() => {
+                          if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
+                            autoRefreshedIdsRef.current.add(ad.id);
+                            void refreshDrawerAd(ad, true);
+                          }
+                        }}
                       />
-                    ) : mediaUrl ? (
+                    ) : smartThumb ? (
                       <img
-                        src={mediaUrl}
+                        src={smartThumb}
                         alt={ad.title || "Creative Angle"}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                         loading="lazy"
+                        onError={() => {
+                          if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
+                            autoRefreshedIdsRef.current.add(ad.id);
+                            void refreshDrawerAd(ad, true);
+                          }
+                        }}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-muted-foreground">
@@ -287,7 +332,7 @@ export function ProductCreativesDrawer({
                       {ad.duplicationCount || 1} Copies
                     </div>
 
-                    {isVideo && !mediaUrl?.includes(".mp4") && (
+                    {isVideo && !videoUrl && (
                       <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-950/80 text-white">
                         <Play className="w-2.5 h-2.5 fill-white" />
                         <span>VIDEO</span>

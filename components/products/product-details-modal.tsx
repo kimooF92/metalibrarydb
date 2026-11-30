@@ -28,7 +28,8 @@ import { ModalAdGallery } from "./modal/modal-ad-gallery";
 import { ModalEditForm, ModalEditFormHandle } from "./modal/modal-edit-form";
 import { ProductCreativeView } from "./modal/product-creative-modal";
 import { cn } from "@/lib/utils";
-import { isGenuineVideoUrl, isFbCdnUrlExpired } from "@/lib/fb-cdn";
+import { getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { requestProductAdVerification, applyVerifiedCountsToProduct } from "@/lib/product-verify-client";
 
 // Re-export getSupplierPlatformInfo for backward compatibility
@@ -84,32 +85,52 @@ export function ProductDetailsModal({
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number>(0);
   const [isRefreshingLightboxAd, setIsRefreshingLightboxAd] = useState(false);
 
+  const runLightboxAdRefresh = useCallback(
+    async (targetAd: Ad, options?: { force?: boolean; notifyOnFailure?: boolean }) => {
+      if (!targetAd?.id) return;
+      setIsRefreshingLightboxAd(true);
+      try {
+        const data = await requestAdMediaRefresh(targetAd.id, { force: options?.force ?? true });
+        if (data.success && data.ad) {
+          const merged = mergeRefreshedAd(targetAd, data.ad);
+          setLightboxAd((prev) => (prev?.id === merged.id ? mergeRefreshedAd(prev, data.ad!) : prev));
+          setActiveLightboxAdsList((prev) =>
+            prev.map((a) => (a.id === merged.id ? mergeRefreshedAd(a, data.ad!) : a))
+          );
+          setLinkedAds((prev) =>
+            prev.map((a) => (a.id === merged.id ? mergeRefreshedAd(a, data.ad!) : a))
+          );
+          showToast({
+            type: data.isActive === false ? "warning" : "success",
+            title: data.isActive === false ? "Ad Inactive (Ended)" : "Media Refreshed",
+            message: data.message || "Fresh ad media loaded from Meta.",
+          });
+        } else if (options?.notifyOnFailure) {
+          showToast({
+            type: "error",
+            title: "Refresh Failed",
+            message: data.message || "Could not refresh ad media right now.",
+          });
+        }
+      } catch {
+        if (options?.notifyOnFailure) {
+          showToast({
+            type: "error",
+            title: "Refresh Error",
+            message: "Failed to refresh ad media.",
+          });
+        }
+      } finally {
+        setIsRefreshingLightboxAd(false);
+      }
+    },
+    [showToast]
+  );
+
   const handleRefreshLightboxAd = async (targetAd?: Ad) => {
     const adToRefresh = targetAd || lightboxAd;
-    if (!adToRefresh) return;
-    setIsRefreshingLightboxAd(true);
-    try {
-      const res = await fetch(`/api/spy/ads/${adToRefresh.id}/refresh`, { method: "POST" });
-      const data = await res.json();
-      if (data.success && data.ad) {
-        setLightboxAd(data.ad);
-        setActiveLightboxAdsList((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-        setLinkedAds((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-        showToast({
-          type: "success",
-          title: "Media Refreshed",
-          message: data.message || "Fresh ad media loaded from Meta.",
-        });
-      }
-    } catch {
-      showToast({
-        type: "error",
-        title: "Refresh Error",
-        message: "Failed to refresh ad media.",
-      });
-    } finally {
-      setIsRefreshingLightboxAd(false);
-    }
+    if (!adToRefresh || isRefreshingLightboxAd) return;
+    await runLightboxAdRefresh(adToRefresh, { force: true, notifyOnFailure: true });
   };
 
   const handleOpenAdPreview = (ad: Ad, filteredAds?: Ad[]) => {
@@ -120,24 +141,9 @@ export function ProductDetailsModal({
     setLightboxAd(ad);
 
     // Auto-refresh strictly when modal is opened AND media CDN link is expired
-    const vid = ad.mediaUrls?.find(isGenuineVideoUrl) || null;
-    const thumb = ad.signedThumbnailUrl || ad.thumbnailUrl || (ad.mediaUrls?.[0] ?? null);
-    const isVidExpired = vid ? isFbCdnUrlExpired(vid) : false;
-    const isImgExpired = thumb ? isFbCdnUrlExpired(thumb) : false;
-
-    if ((isVidExpired || isImgExpired) && !isRefreshingLightboxAd) {
-      setIsRefreshingLightboxAd(true);
-      fetch(`/api/spy/ads/${ad.id}/refresh`, { method: "POST" })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.ad) {
-            setLightboxAd(data.ad);
-            setActiveLightboxAdsList((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-            setLinkedAds((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-          }
-        })
-        .catch(() => { })
-        .finally(() => setIsRefreshingLightboxAd(false));
+    const { isExpired } = getAdMediaExpirationStatus(ad);
+    if (isExpired && !isRefreshingLightboxAd) {
+      void runLightboxAdRefresh(ad, { force: false, notifyOnFailure: true });
     }
   };
 
@@ -148,25 +154,9 @@ export function ProductDetailsModal({
       setActiveLightboxIndex(newIndex);
       setLightboxAd(nextAd);
 
-      // Check if newly navigated ad has expired media
-      const vid = nextAd.mediaUrls?.find(isGenuineVideoUrl) || null;
-      const thumb = nextAd.signedThumbnailUrl || nextAd.thumbnailUrl || (nextAd.mediaUrls?.[0] ?? null);
-      const isVidExpired = vid ? isFbCdnUrlExpired(vid) : false;
-      const isImgExpired = thumb ? isFbCdnUrlExpired(thumb) : false;
-
-      if ((isVidExpired || isImgExpired) && !isRefreshingLightboxAd) {
-        setIsRefreshingLightboxAd(true);
-        fetch(`/api/spy/ads/${nextAd.id}/refresh`, { method: "POST" })
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.success && data.ad) {
-              setLightboxAd(data.ad);
-              setActiveLightboxAdsList((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-              setLinkedAds((prev) => prev.map((a) => (a.id === data.ad.id ? { ...a, ...data.ad } : a)));
-            }
-          })
-          .catch(() => { })
-          .finally(() => setIsRefreshingLightboxAd(false));
+      const { isExpired } = getAdMediaExpirationStatus(nextAd);
+      if (isExpired && !isRefreshingLightboxAd) {
+        void runLightboxAdRefresh(nextAd, { force: false, notifyOnFailure: true });
       }
     }
   };

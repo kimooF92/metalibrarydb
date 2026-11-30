@@ -4,25 +4,13 @@ import { ads, adObservations } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { validateApiSecret } from "@/lib/api-guard";
 import { tasks, runs } from "@trigger.dev/sdk";
-import { isFbCdnUrlExpired } from "@/lib/fb-cdn";
-import { refreshSingleAdMedia } from "@/src/trigger/ad-media-refresher";
+import { isFbCdnUrlExpired, isGenuineVideoUrl } from "@/lib/fb-cdn";
+import type { RefreshAdMediaResult } from "@/src/trigger/ad-media-refresher";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // 60s max on platforms supporting it
 
-export interface RefreshAdMediaResult {
-  success: boolean;
-  adId?: string;
-  adArchiveId?: string;
-  isActive?: boolean;
-  isArchived?: boolean;
-  mediaUrls?: string[];
-  thumbnailUrl?: string | null;
-  refreshedVideoUrl?: string | null;
-  refreshedThumbnailUrl?: string | null;
-  message?: string;
-  error?: string;
-}
+export type { RefreshAdMediaResult };
 
 export async function POST(
   req: NextRequest,
@@ -75,8 +63,8 @@ export async function POST(
     const forceRefresh = searchParams.get("force") === "true";
 
     // 1. Fast skip: If media was refreshed within the last 5 minutes and is not expired, skip Trigger.dev
-    const isVideo = adRecord.mediaType === "video" || (adRecord.mediaUrls && adRecord.mediaUrls.some((u) => u.includes(".mp4")));
-    const firstVideo = adRecord.mediaUrls?.find((u) => u.includes(".mp4") || u.includes("/videos/"));
+    const firstVideo = adRecord.mediaUrls?.find(isGenuineVideoUrl);
+    const isVideo = adRecord.mediaType === "video" || Boolean(firstVideo);
     const isThumbExpired = adRecord.thumbnailUrl ? isFbCdnUrlExpired(adRecord.thumbnailUrl) : false;
     const isVidExpired = firstVideo ? isFbCdnUrlExpired(firstVideo) : false;
     const recentRefreshMs = Date.now() - new Date(adRecord.updatedAt || 0).getTime();
@@ -104,46 +92,51 @@ export async function POST(
 
     let refreshResult: RefreshAdMediaResult | null = null;
 
-    // 2. Refresh Engine:
-    // If running in development or USE_LOCAL_REFRESH="true", run Playwright engine directly.
-    // In production, dispatch Trigger.dev cloud task and fallback to direct execution if needed.
-    if (process.env.NODE_ENV === "development" || process.env.USE_LOCAL_REFRESH === "true" || !process.env.TRIGGER_SECRET_KEY) {
-      console.log(`[Ad Refresh] Running local refreshSingleAdMedia engine for ad: ${adRecord.adArchiveId}...`);
-      refreshResult = await refreshSingleAdMedia({
+    // 2. Refresh Engine: Dispatch Trigger.dev Cloud Task (keeps Playwright isolated out of Vercel bundle)
+    if (!process.env.TRIGGER_SECRET_KEY) {
+      return NextResponse.json({
+        success: false,
+        message: "Trigger.dev is not configured (missing TRIGGER_SECRET_KEY). Click 'Watch on Meta Ad Library' to view.",
+        adArchiveUrl,
+      });
+    }
+
+    try {
+      console.log(`[Ad Refresh] Dispatching Trigger.dev task 'refresh-ad-media' for ad: ${adRecord.adArchiveId}...`);
+      const handle = await tasks.trigger("refresh-ad-media", {
         adId: id,
         adArchiveId: adRecord.adArchiveId,
         force: forceRefresh,
       });
-    } else {
-      try {
-        console.log(`[Ad Refresh] Dispatching Trigger.dev task 'refresh-ad-media' for ad: ${adRecord.adArchiveId}...`);
-        const handle = await tasks.trigger("refresh-ad-media", {
-          adId: id,
-          adArchiveId: adRecord.adArchiveId,
-          force: forceRefresh,
-        });
 
-        // Safe poll bounded to 25s to prevent Vercel Gateway Timeout (504/500)
-        const startTime = Date.now();
-        const MAX_WAIT_MS = 25000;
-        let pollRun: any = null;
+      // Safe poll bounded to 45s (within 60s maxDuration) to handle cold starts cleanly
+      const startTime = Date.now();
+      const MAX_WAIT_MS = 45000;
+      const TERMINAL_FAILURE_STATUSES = new Set([
+        "FAILED",
+        "CRASHED",
+        "CANCELED",
+        "SYSTEM_FAILURE",
+        "TIMED_OUT",
+        "EXPIRED",
+      ]);
+      let pollRun: any = null;
 
-        while (Date.now() - startTime < MAX_WAIT_MS) {
-          pollRun = await runs.retrieve(handle.id);
-          if (pollRun && pollRun.isCompleted) {
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+      while (Date.now() - startTime < MAX_WAIT_MS) {
+        pollRun = await runs.retrieve(handle.id);
+        if (pollRun?.isCompleted || (pollRun?.status && TERMINAL_FAILURE_STATUSES.has(pollRun.status))) {
+          break;
         }
-
-        if (pollRun && pollRun.isCompleted && pollRun.output) {
-          refreshResult = pollRun.output as RefreshAdMediaResult;
-        } else {
-          console.warn(`[Ad Refresh] Trigger.dev run ${handle.id} status: ${pollRun?.status || "timed_out"}`);
-        }
-      } catch (triggerErr: any) {
-        console.error(`[Ad Refresh] Trigger.dev task execution issue: ${triggerErr?.message}`);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
       }
+
+      if (pollRun && pollRun.isCompleted && pollRun.output) {
+        refreshResult = pollRun.output as RefreshAdMediaResult;
+      } else {
+        console.warn(`[Ad Refresh] Trigger.dev run ${handle.id} status: ${pollRun?.status || "timed_out"}`);
+      }
+    } catch (triggerErr: any) {
+      console.error(`[Ad Refresh] Trigger.dev task execution issue: ${triggerErr?.message}`);
     }
 
     if (!refreshResult || !refreshResult.success) {

@@ -85,6 +85,7 @@ export function ImagePreviewModal({
   const [imgError, setImgError] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const autoRefreshedErrorKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -114,6 +115,37 @@ export function ImagePreviewModal({
     setVideoError(false);
     setImgError(false);
   }, [videoUrl, imageUrls, fallbackThumbnail, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      autoRefreshedErrorKeyRef.current = null;
+    }
+  }, [isOpen, adId]);
+
+  useEffect(() => {
+    if (!isOpen || !onRefreshMedia) return;
+    if (!videoError && !imgError) return;
+
+    const mediaKey = `${adId || ""}:${videoUrl || ""}:${imageUrls[currentIndex] || fallbackThumbnail || ""}:${videoError}:${imgError}`;
+    if (isRefreshingMedia) {
+      autoRefreshedErrorKeyRef.current = mediaKey;
+      return;
+    }
+    if (autoRefreshedErrorKeyRef.current === mediaKey) return;
+    autoRefreshedErrorKeyRef.current = mediaKey;
+    onRefreshMedia();
+  }, [
+    isOpen,
+    videoError,
+    imgError,
+    adId,
+    videoUrl,
+    imageUrls,
+    currentIndex,
+    fallbackThumbnail,
+    isRefreshingMedia,
+    onRefreshMedia,
+  ]);
 
   useEffect(() => {
     if (isOpen) {
@@ -185,8 +217,9 @@ export function ImagePreviewModal({
   if (!isOpen || !mounted) return null;
 
   const currentMedia = displayMediaList[currentIndex] || displayMediaList[0];
-  const isImageExpired = !isVideoAd && currentMedia ? isFbCdnUrlExpired(currentMedia) : false;
-  const isExpiredImage = !isVideoAd && Boolean(currentMedia || fallbackThumbnail) && (isImageExpired || imgError);
+  const activeThumbOrImage = currentMedia || fallbackThumbnail;
+  const isImageExpired = !activeVideo && activeThumbOrImage ? isFbCdnUrlExpired(activeThumbOrImage) : false;
+  const isExpiredImage = !activeVideo && Boolean(activeThumbOrImage) && (isImageExpired || imgError);
   const downloadHref = activeVideo || currentMedia || fallbackThumbnail;
   const fullSizeHref = activeVideo || currentMedia || fallbackThumbnail;
 

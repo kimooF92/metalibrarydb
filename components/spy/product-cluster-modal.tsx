@@ -6,7 +6,8 @@ import { Ad } from "@/types";
 import { resolveDestinationUrl, getCleanDomain } from "@/lib/utils";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { ImagePreviewModal } from "./image-preview-modal";
-import { isGenuineVideoUrl, isFbCdnUrlExpired } from "@/lib/fb-cdn";
+import { isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import {
   X,
   ExternalLink,
@@ -49,56 +50,43 @@ export function ProductClusterModal({
   const [previewAd, setPreviewAd] = useState<Ad | null>(null);
   const [isRefreshingPreviewAd, setIsRefreshingPreviewAd] = useState(false);
 
-  const handleRefreshPreviewAd = async () => {
-    if (!previewAd) return;
+  const runPreviewAdRefresh = async (targetAd: Ad, force: boolean) => {
+    if (!targetAd?.id || isRefreshingPreviewAd) return;
     setIsRefreshingPreviewAd(true);
     try {
-      const res = await fetch(`/api/spy/ads/${previewAd.id}/refresh`, { method: "POST" });
-      const data = await res.json();
+      const data = await requestAdMediaRefresh(targetAd.id, { force });
       if (data.success && data.ad) {
-        setPreviewAd(data.ad);
+        const merged = mergeRefreshedAd(targetAd, data.ad);
+        setPreviewAd((prev) => (prev?.id === merged.id ? mergeRefreshedAd(prev, data.ad!) : prev));
         setClusterData((prev) => {
           if (!prev) return prev;
           return {
             ...prev,
-            items: prev.items.map((item) => (item.id === data.ad.id ? { ...item, ...data.ad } : item)),
+            items: prev.items.map((item) =>
+              item.id === merged.id ? mergeRefreshedAd(item, data.ad!) : item
+            ),
           };
         });
       }
     } catch {
-      // Ignore
+      // Ignore transient network failures
     } finally {
       setIsRefreshingPreviewAd(false);
     }
+  };
+
+  const handleRefreshPreviewAd = async () => {
+    if (!previewAd) return;
+    await runPreviewAdRefresh(previewAd, true);
   };
 
   const handleSelectAdForPreview = (item: Ad) => {
     setPreviewAd(item);
 
     // Auto-refresh strictly when modal is opened AND media CDN link is expired
-    const vid = item.mediaUrls?.find(isGenuineVideoUrl) || null;
-    const thumb = item.signedThumbnailUrl || item.thumbnailUrl || (item.mediaUrls?.[0] ?? null);
-    const isVidExpired = vid ? isFbCdnUrlExpired(vid) : false;
-    const isImgExpired = thumb ? isFbCdnUrlExpired(thumb) : false;
-
-    if ((isVidExpired || isImgExpired) && !isRefreshingPreviewAd) {
-      setIsRefreshingPreviewAd(true);
-      fetch(`/api/spy/ads/${item.id}/refresh`, { method: "POST" })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.ad) {
-            setPreviewAd(data.ad);
-            setClusterData((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                items: prev.items.map((i) => (i.id === data.ad.id ? { ...i, ...data.ad } : i)),
-              };
-            });
-          }
-        })
-        .catch(() => { })
-        .finally(() => setIsRefreshingPreviewAd(false));
+    const { isExpired } = getAdMediaExpirationStatus(item);
+    if (isExpired && !isRefreshingPreviewAd) {
+      void runPreviewAdRefresh(item, false);
     }
   };
 

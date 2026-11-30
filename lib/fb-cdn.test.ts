@@ -5,6 +5,8 @@ import {
   isPermanentMediaUrl,
   isFbCdnUrlExpired,
   getFbCdnExpirationDate,
+  getAdMediaExpirationStatus,
+  mergeRefreshedAd,
 } from "./fb-cdn";
 
 describe("fb-cdn utilities", () => {
@@ -22,6 +24,7 @@ describe("fb-cdn utilities", () => {
 
   it("correctly identifies permanent storage URLs", () => {
     assert.equal(isPermanentMediaUrl("https://f729.backblazeb2.com/file/meta-ads/video.mp4"), true);
+    assert.equal(isPermanentMediaUrl("/api/spy/b2-media?key=thumbnails%2Fabc.webp"), true);
     assert.equal(isPermanentMediaUrl("https://files.catbox.moe/thumb_123.jpg"), true);
     assert.equal(isPermanentMediaUrl("https://xyz.supabase.co/storage/v1/object/public/ad.jpg"), true);
     assert.equal(isPermanentMediaUrl("https://video-mrs2-2.xx.fbcdn.net/video.mp4"), false);
@@ -57,5 +60,44 @@ describe("fb-cdn utilities", () => {
 
     assert.equal(getFbCdnExpirationDate("https://example.com/test.mp4"), null);
     assert.equal(getFbCdnExpirationDate(null), null);
+  });
+
+  it("checks ad-level expiration across video and thumbnail URLs", () => {
+    const expiredVideo = "https://video.xx.fbcdn.net/o1/v/t2/ad.mp4?oe=65920780";
+    const freshThumb = "https://scontent.xx.fbcdn.net/v/t39/ad.jpg?oe=70DF6380";
+
+    const status = getAdMediaExpirationStatus({
+      mediaUrls: [expiredVideo],
+      thumbnailUrl: freshThumb,
+      signedThumbnailUrl: freshThumb,
+    });
+
+    assert.equal(status.isVideoExpired, true);
+    assert.equal(status.isImageExpired, false);
+    assert.equal(status.isExpired, true);
+  });
+
+  it("merges refreshed ad fields while preserving enriched metadata and updating signedThumbnailUrl", () => {
+    const prev = {
+      id: "ad-1",
+      thumbnailUrl: "https://scontent.xx.fbcdn.net/old.jpg?oe=65920780",
+      signedThumbnailUrl: "https://scontent.xx.fbcdn.net/old.jpg?oe=65920780",
+      mediaUrls: ["https://video.xx.fbcdn.net/old.mp4?oe=65920780"],
+      duplicationCount: 12,
+      winnerScore: 91,
+    };
+
+    const refreshed = {
+      id: "ad-1",
+      thumbnailUrl: "https://scontent.xx.fbcdn.net/new.jpg?oe=70DF6380",
+      mediaUrls: ["https://video.xx.fbcdn.net/new.mp4?oe=70DF6380"],
+    };
+
+    const merged = mergeRefreshedAd(prev, refreshed);
+    assert.equal(merged.thumbnailUrl, refreshed.thumbnailUrl);
+    assert.equal(merged.signedThumbnailUrl, refreshed.thumbnailUrl);
+    assert.deepEqual(merged.mediaUrls, refreshed.mediaUrls);
+    assert.equal(merged.duplicationCount, 12);
+    assert.equal(merged.winnerScore, 91);
   });
 });

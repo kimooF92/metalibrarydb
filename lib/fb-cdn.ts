@@ -26,6 +26,7 @@ export function isFbCdnUrl(url: string | null | undefined): boolean {
 export function isPermanentMediaUrl(url: string | null | undefined): boolean {
   if (!url || typeof url !== "string") return false;
   return (
+    url.includes("/api/spy/b2-media") ||
     url.includes("backblazeb2.com") ||
     url.includes("catbox.moe") ||
     url.includes("res.cloudinary.com") ||
@@ -117,4 +118,56 @@ export function getFbCdnExpirationDate(url: string | null | undefined): Date | n
   } catch {
     return null;
   }
+}
+
+export interface AdMediaRefreshCheckTarget {
+  mediaUrls?: string[] | null;
+  thumbnailUrl?: string | null;
+  signedThumbnailUrl?: string | null;
+}
+
+/**
+ * Checks whether an ad's video stream or thumbnail/image URL has an expired Meta CDN token.
+ */
+export function getAdMediaExpirationStatus(ad: AdMediaRefreshCheckTarget): {
+  videoUrl: string | null;
+  thumbnailUrl: string | null;
+  isVideoExpired: boolean;
+  isImageExpired: boolean;
+  isExpired: boolean;
+} {
+  const videoUrl = ad.mediaUrls?.find(isGenuineVideoUrl) || null;
+  const thumbnailUrl =
+    ad.signedThumbnailUrl ||
+    ad.thumbnailUrl ||
+    ad.mediaUrls?.find((u) => !isGenuineVideoUrl(u)) ||
+    null;
+
+  const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl) : false;
+  const isImageExpired = thumbnailUrl ? isFbCdnUrlExpired(thumbnailUrl) : false;
+
+  return {
+    videoUrl,
+    thumbnailUrl,
+    isVideoExpired,
+    isImageExpired,
+    isExpired: isVideoExpired || isImageExpired,
+  };
+}
+
+/**
+ * Merges refreshed ad fields returned by `/api/spy/ads/[id]/refresh` into an existing
+ * feed/modal ad object without dropping enriched fields (winnerScore, product, cluster metrics)
+ * and keeps `signedThumbnailUrl` synchronized with the refreshed `thumbnailUrl`.
+ */
+export function mergeRefreshedAd<
+  T extends { thumbnailUrl?: string | null; signedThumbnailUrl?: string | null }
+>(prevAd: T, refreshedAd: Partial<T>): T {
+  const nextThumbnailUrl =
+    refreshedAd.thumbnailUrl !== undefined ? refreshedAd.thumbnailUrl : prevAd.thumbnailUrl;
+  return {
+    ...prevAd,
+    ...refreshedAd,
+    signedThumbnailUrl: nextThumbnailUrl ?? prevAd.signedThumbnailUrl ?? null,
+  };
 }
