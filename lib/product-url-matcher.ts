@@ -1,8 +1,9 @@
 import { db } from "@/db";
-import { scrapedProducts } from "@/db/schema";
-import { inArray, desc } from "drizzle-orm";
+import { ads, adObservations, scrapedProducts } from "@/db/schema";
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { canonicalizeStoreUrl } from "@/lib/discovery-product-selector";
 import { normalizeProductUrl as normalizeUrlParser } from "@/lib/url-parser";
+import { isValidPageId } from "@/lib/utils";
 
 /**
  * Normalizes a URL for product matching:
@@ -40,10 +41,45 @@ export function normalizeProductUrl(rawUrl?: string | null): string | null {
   }
 }
 
+function addUrlVariants(variants: Set<string>, candidate?: string | null): void {
+  if (!candidate || typeof candidate !== "string") return;
+  const trimmed = candidate.trim();
+  if (!trimmed) return;
+
+  const pushWithSlashAndCase = (val: string) => {
+    const noSlash = val.replace(/\/+$/, "");
+    variants.add(val);
+    variants.add(noSlash);
+    variants.add(`${noSlash}/`);
+    const lower = val.toLowerCase();
+    if (lower !== val) {
+      const lowerNoSlash = lower.replace(/\/+$/, "");
+      variants.add(lower);
+      variants.add(lowerNoSlash);
+      variants.add(`${lowerNoSlash}/`);
+    }
+  };
+
+  pushWithSlashAndCase(trimmed);
+
+  try {
+    const parsed = new URL(trimmed.startsWith("http") ? trimmed : `https://${trimmed}`);
+    const altProtocol = parsed.protocol === "https:" ? "http:" : "https:";
+    const hostNoWww = parsed.hostname.replace(/^www\./i, "");
+    const hosts = Array.from(new Set([parsed.hostname, hostNoWww, `www.${hostNoWww}`]));
+    for (const proto of [parsed.protocol, altProtocol]) {
+      for (const host of hosts) {
+        const rebuilt = `${proto}//${host}${parsed.pathname}${parsed.search}`;
+        pushWithSlashAndCase(rebuilt);
+      }
+    }
+  } catch {}
+}
+
 /**
  * Generates all search variants for a given URL so an SQL `IN (...)`
  * query will match whether the database row contains a trailing slash,
- * raw URL, or canonicalized URL.
+ * raw URL, www/non-www host, or canonicalized URL.
  */
 export function generateUrlSearchVariants(rawUrl?: string | null): string[] {
   if (!rawUrl || typeof rawUrl !== "string") return [];
@@ -51,38 +87,26 @@ export function generateUrlSearchVariants(rawUrl?: string | null): string[] {
   if (!trimmed) return [];
 
   const variants = new Set<string>();
-  variants.add(trimmed);
-
-  const noSlash = trimmed.replace(/\/+$/, "");
-  variants.add(noSlash);
-  variants.add(noSlash + "/");
+  addUrlVariants(variants, trimmed);
 
   const normalized = normalizeProductUrl(trimmed);
   if (normalized) {
-    variants.add(normalized);
-    variants.add(normalized + "/");
+    addUrlVariants(variants, normalized);
   }
 
   const canonical = canonicalizeStoreUrl(trimmed);
   if (canonical) {
-    variants.add(canonical);
-    const canonNoSlash = canonical.replace(/\/+$/, "");
-    variants.add(canonNoSlash);
-    variants.add(canonNoSlash + "/");
+    addUrlVariants(variants, canonical);
   }
 
   // Safe decode for Arabic & percent-encoded slugs
   try {
     const decoded = decodeURI(trimmed);
     if (decoded !== trimmed) {
-      variants.add(decoded);
-      const decNoSlash = decoded.replace(/\/+$/, "");
-      variants.add(decNoSlash);
-      variants.add(decNoSlash + "/");
+      addUrlVariants(variants, decoded);
       const normDecoded = normalizeProductUrl(decoded);
       if (normDecoded) {
-        variants.add(normDecoded);
-        variants.add(normDecoded + "/");
+        addUrlVariants(variants, normDecoded);
       }
     }
   } catch {}
@@ -91,19 +115,26 @@ export function generateUrlSearchVariants(rawUrl?: string | null): string[] {
   try {
     const encoded = encodeURI(trimmed);
     if (encoded !== trimmed) {
-      variants.add(encoded);
-      const encNoSlash = encoded.replace(/\/+$/, "");
-      variants.add(encNoSlash);
-      variants.add(encNoSlash + "/");
+      addUrlVariants(variants, encoded);
       const normEncoded = normalizeProductUrl(encoded);
       if (normEncoded) {
-        variants.add(normEncoded);
-        variants.add(normEncoded + "/");
+        addUrlVariants(variants, normEncoded);
       }
     }
   } catch {}
 
   return Array.from(variants);
+}
+
+function collectUrlVariants(urls: (string | null | undefined)[]): string[] {
+  const allVariants = new Set<string>();
+  for (const u of urls) {
+    if (!u) continue;
+    for (const v of generateUrlSearchVariants(u)) {
+      allVariants.add(v);
+    }
+  }
+  return Array.from(allVariants);
 }
 
 export interface ProductIdLookup {
@@ -112,21 +143,13 @@ export interface ProductIdLookup {
 }
 
 /**
- * Efficiently matches a batch of candidate ad landing URLs to known `scraped_products`
+ * Efficiently matches a batch of candidate ad landing URLs to known active `scraped_products`
  * in a single indexed SQL query with zero external API calls.
  */
 export async function batchFindProductIdsByUrls(
   urls: (string | null | undefined)[]
 ): Promise<ProductIdLookup> {
-  const allVariants = new Set<string>();
-
-  for (const u of urls) {
-    if (!u) continue;
-    for (const v of generateUrlSearchVariants(u)) {
-      allVariants.add(v);
-    }
-  }
-
+  const variantArray = collectUrlVariants(urls);
   const lookupMap = new Map<string, string>();
 
   const emptyResult: ProductIdLookup = {
@@ -134,13 +157,12 @@ export async function batchFindProductIdsByUrls(
     urlToProductIdMap: lookupMap,
   };
 
-  if (allVariants.size === 0) {
+  if (variantArray.length === 0) {
     return emptyResult;
   }
 
   try {
-    const variantArray = Array.from(allVariants);
-    // Explicit lean projection per AGENTS.md egress rules
+    // Explicit lean projection per AGENTS.md egress rules; exclude deleted/ignored products
     const matched = await db
       .select({
         id: scrapedProducts.id,
@@ -148,7 +170,12 @@ export async function batchFindProductIdsByUrls(
         createdAt: scrapedProducts.createdAt,
       })
       .from(scrapedProducts)
-      .where(inArray(scrapedProducts.url, variantArray))
+      .where(
+        and(
+          inArray(scrapedProducts.url, variantArray),
+          notInArray(scrapedProducts.scrapeStatus, ["deleted", "ignored"])
+        )
+      )
       .orderBy(desc(scrapedProducts.createdAt));
 
     for (const prod of matched) {
@@ -215,15 +242,7 @@ export interface ProductFeedLookup {
 export async function batchFindProductsByUrls(
   urls: (string | null | undefined)[]
 ): Promise<ProductFeedLookup> {
-  const allVariants = new Set<string>();
-
-  for (const u of urls) {
-    if (!u) continue;
-    for (const v of generateUrlSearchVariants(u)) {
-      allVariants.add(v);
-    }
-  }
-
+  const variantArray = collectUrlVariants(urls);
   const lookupMap = new Map<string, LeanProductFeedItem>();
 
   const emptyResult: ProductFeedLookup = {
@@ -231,12 +250,11 @@ export async function batchFindProductsByUrls(
     matchedProducts: [],
   };
 
-  if (allVariants.size === 0) {
+  if (variantArray.length === 0) {
     return emptyResult;
   }
 
   try {
-    const variantArray = Array.from(allVariants);
     const fetched = await db
       .select({
         id: scrapedProducts.id,
@@ -262,7 +280,12 @@ export async function batchFindProductsByUrls(
         updatedAt: scrapedProducts.updatedAt,
       })
       .from(scrapedProducts)
-      .where(inArray(scrapedProducts.url, variantArray))
+      .where(
+        and(
+          inArray(scrapedProducts.url, variantArray),
+          notInArray(scrapedProducts.scrapeStatus, ["deleted", "ignored"])
+        )
+      )
       .orderBy(desc(scrapedProducts.createdAt));
 
     for (const prod of fetched) {
@@ -291,5 +314,123 @@ export async function batchFindProductsByUrls(
   } catch (error) {
     console.warn("[Product URL Matcher] Failed to query product records by URL:", error);
     return emptyResult;
+  }
+}
+
+/**
+ * Links any unlinked page ads (`ads.productId IS NULL`) whose `linkUrl` matches
+ * an active `scraped_products` entry, and refreshes metadata/updatedAt for all
+ * products that received newly linked or updated ads in the scan.
+ */
+export async function syncMatchedProductsAndBackfillPageAds(params: {
+  trackedPageId: string;
+  pageId?: string | null;
+  workspaceId?: string | null;
+  brandDomainId?: string | null;
+  matchedProductIds?: Iterable<string>;
+  now?: Date;
+}): Promise<{ backfilledAdsCount: number; touchedProductsCount: number }> {
+  const { trackedPageId, pageId, workspaceId, brandDomainId, matchedProductIds } = params;
+  const now = params.now ?? new Date();
+  const validPageId = isValidPageId(pageId) ? pageId! : null;
+
+  const allProductIds = new Set<string>(matchedProductIds || []);
+  let backfilledAdsCount = 0;
+
+  try {
+    const pageAdFilters = [
+      inArray(
+        ads.id,
+        db
+          .select({ adId: adObservations.adId })
+          .from(adObservations)
+          .where(eq(adObservations.trackedPageId, trackedPageId))
+      ),
+    ];
+    if (validPageId) {
+      pageAdFilters.push(eq(ads.pageId, validPageId));
+    }
+
+    // Lean projection for unlinked ads belonging to this tracked page
+    const unlinkedAds = await db
+      .select({
+        id: ads.id,
+        linkUrl: ads.linkUrl,
+      })
+      .from(ads)
+      .where(
+        and(
+          isNull(ads.productId),
+          isNotNull(ads.linkUrl),
+          sql`${ads.linkUrl} != ''`,
+          or(...pageAdFilters)
+        )
+      )
+      .limit(500);
+
+    if (unlinkedAds.length > 0) {
+      const lookup = await batchFindProductIdsByUrls(unlinkedAds.map((a) => a.linkUrl));
+      const adIdsByProduct = new Map<string, string[]>();
+
+      for (const ad of unlinkedAds) {
+        const prodId = lookup.getProductId(ad.linkUrl);
+        if (!prodId) continue;
+        allProductIds.add(prodId);
+        const list = adIdsByProduct.get(prodId) || [];
+        list.push(ad.id);
+        adIdsByProduct.set(prodId, list);
+      }
+
+      for (const [prodId, adIds] of adIdsByProduct.entries()) {
+        for (let i = 0; i < adIds.length; i += 200) {
+          const slice = adIds.slice(i, i + 200);
+          await db
+            .update(ads)
+            .set({ productId: prodId, updatedAt: now })
+            .where(and(inArray(ads.id, slice), isNull(ads.productId)));
+        }
+        backfilledAdsCount += adIds.length;
+      }
+    }
+
+    const productIdList = Array.from(allProductIds);
+    if (productIdList.length > 0) {
+      for (let i = 0; i < productIdList.length; i += 200) {
+        const slice = productIdList.slice(i, i + 200);
+        await db
+          .update(scrapedProducts)
+          .set({
+            updatedAt: now,
+            ...(validPageId
+              ? {
+                  pageId: sql`COALESCE(NULLIF(NULLIF(${scrapedProducts.pageId}, ''), '0'), ${validPageId})`,
+                }
+              : {}),
+            ...(workspaceId
+              ? {
+                  workspaceId: sql`COALESCE(${scrapedProducts.workspaceId}, ${workspaceId}::uuid)`,
+                }
+              : {}),
+            ...(brandDomainId
+              ? {
+                  brandDomainId: sql`COALESCE(${scrapedProducts.brandDomainId}, ${brandDomainId}::uuid)`,
+                }
+              : {}),
+          })
+          .where(inArray(scrapedProducts.id, slice));
+      }
+    }
+
+    return {
+      backfilledAdsCount,
+      touchedProductsCount: productIdList.length,
+    };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn("[Product Link Sync] Non-fatal backfill error:", message);
+    return {
+      backfilledAdsCount,
+      touchedProductsCount: allProductIds.size,
+    };
   }
 }

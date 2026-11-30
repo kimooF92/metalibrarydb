@@ -298,3 +298,96 @@ test("parseResultCountFromText prioritizes positive tilde count over ad copy men
   assert.equal(res.status, "success");
   assert.equal(res.results, 91);
 });
+
+test("shouldUseQStashForWorkerIngestion defaults to direct local ingestion unless explicitly opted in", async () => {
+  const { shouldUseQStashForWorkerIngestion } = await import("./scanners/ad-spy-crawler");
+
+  assert.equal(
+    shouldUseQStashForWorkerIngestion({ envFlag: undefined, qstashConfigured: true, publicCallbackUrl: true }),
+    false,
+    "Must stay false by default even when QStash and public URL are configured"
+  );
+  assert.equal(
+    shouldUseQStashForWorkerIngestion({ envFlag: "false", qstashConfigured: true, publicCallbackUrl: true }),
+    false
+  );
+  assert.equal(
+    shouldUseQStashForWorkerIngestion({ envFlag: "true", qstashConfigured: true, publicCallbackUrl: false }),
+    false,
+    "Must stay false when callback URL is not publicly reachable"
+  );
+  assert.equal(
+    shouldUseQStashForWorkerIngestion({ envFlag: "true", qstashConfigured: false, publicCallbackUrl: true }),
+    false
+  );
+  assert.equal(
+    shouldUseQStashForWorkerIngestion({ envFlag: "true", qstashConfigured: true, publicCallbackUrl: true }),
+    true
+  );
+});
+
+test("listPendingScanCheckpoints lists active checkpoints oldest-first until cleaned up", async () => {
+  const fs = await import("fs");
+  const {
+    initScanCheckpoint,
+    appendScanCheckpoint,
+    listPendingScanCheckpoints,
+    cleanupScanCheckpoint,
+  } = await import("./scanners/checkpoint-service");
+
+  const scanOld = `test-list-old-${Date.now()}`;
+  const scanNew = `test-list-new-${Date.now()}`;
+
+  try {
+    const oldPath = initScanCheckpoint(scanOld);
+    appendScanCheckpoint(scanOld, [
+      {
+        adArchiveId: "ad_old",
+        pageId: "123456",
+        pageName: "Old Page",
+        startedRunningOn: null,
+        caption: "Old",
+        title: null,
+        ctaText: null,
+        linkUrl: null,
+        mediaType: "image",
+        mediaUrls: [],
+        thumbnailUrl: null,
+        duplicationCount: 1,
+        collationId: null,
+        isActive: true,
+      },
+    ]);
+    const olderDate = new Date(Date.now() - 10_000);
+    fs.utimesSync(oldPath, olderDate, olderDate);
+
+    initScanCheckpoint(scanNew);
+    appendScanCheckpoint(scanNew, [
+      {
+        adArchiveId: "ad_new",
+        pageId: "123456",
+        pageName: "New Page",
+        startedRunningOn: null,
+        caption: "New",
+        title: null,
+        ctaText: null,
+        linkUrl: null,
+        mediaType: "image",
+        mediaUrls: [],
+        thumbnailUrl: null,
+        duplicationCount: 1,
+        collationId: null,
+        isActive: true,
+      },
+    ]);
+
+    const pendingIds = listPendingScanCheckpoints().map((item) => item.scanId);
+    const oldIdx = pendingIds.indexOf(scanOld);
+    const newIdx = pendingIds.indexOf(scanNew);
+    assert.ok(oldIdx !== -1 && newIdx !== -1, "Both checkpoints should be listed");
+    assert.ok(oldIdx < newIdx, "Older checkpoint must appear before newer checkpoint");
+  } finally {
+    cleanupScanCheckpoint(scanOld);
+    cleanupScanCheckpoint(scanNew);
+  }
+});

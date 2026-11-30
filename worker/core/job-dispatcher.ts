@@ -300,7 +300,8 @@ export async function dispatchQueueJob(ctx: JobDispatchContext): Promise<JobDisp
         queueJob.id,
         creativeScan.id,
         outcome.extractedCount,
-        outcome.status
+        outcome.status,
+        { deferredIngestion: outcome.deferredIngestion }
       );
       await recordSuccessfulScan();
       await handleSuccess();

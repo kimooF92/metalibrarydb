@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert";
 import {
   isQStashConfigured,
+  isPublicQStashCallbackUrl,
   getDeduplicationId,
   getAppBaseUrl,
 } from "./qstash";
@@ -45,6 +46,12 @@ describe("Upstash QStash Utility Suite", () => {
     const url = getAppBaseUrl();
     assert.ok(typeof url === "string" && url.length > 0);
     assert.ok(url.startsWith("http://") || url.startsWith("https://"));
+  });
+
+  it("should reject localhost and loopback URLs as QStash callbacks", () => {
+    assert.strictEqual(isPublicQStashCallbackUrl("http://localhost:3000"), false);
+    assert.strictEqual(isPublicQStashCallbackUrl("http://127.0.0.1:3000"), false);
+    assert.strictEqual(isPublicQStashCallbackUrl("https://metalibrarydb.vercel.app"), true);
   });
 
   it("should reject unsigned webhook requests to /api/qstash/extract-product", async () => {

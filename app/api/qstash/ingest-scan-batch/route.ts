@@ -4,14 +4,17 @@ import { db } from "@/db";
 import { ads, adObservations, creativeScans, trackedPages, scanHistory } from "@/db/schema";
 import { eq, and, sql, inArray, desc, isNull, or } from "drizzle-orm";
 import { BatchIngestPayloadSchema, type RawAdItem } from "@/lib/qstash-types";
-import { enqueueProductScrape } from "@/lib/qstash";
-import { tasks } from "@trigger.dev/sdk";
-import { isTriggerDevConfigured } from "@/lib/product-ingest";
+import { linkAndAutoScrapeProduct } from "@/lib/product-ingest";
 import { reconcileArchivedAds } from "@/lib/ad-reconciliation";
-import { deleteCached, deleteByPrefix, invalidateWorkspaceEntities } from "@/lib/cache-service";
+import { deleteByPrefix, invalidateWorkspaceEntities } from "@/lib/cache-service";
 import { checkAndRecordBreakout } from "@/lib/breakout-detector";
 import { timingSafeEqual } from "@/lib/auth";
-import { batchFindProductIdsByUrls } from "@/lib/product-url-matcher";
+import {
+  batchFindProductIdsByUrls,
+  normalizeProductUrl,
+  syncMatchedProductsAndBackfillPageAds,
+} from "@/lib/product-url-matcher";
+import { buildAdConflictUpdateSet, isProductAutoScrapeCandidate } from "@/lib/ad-upsert-utils";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60; // 60s execution budget on Vercel
@@ -85,77 +88,92 @@ export async function handleBatchIngest(req: Request | NextRequest) {
         existing.isActive = existing.isActive || ad.isActive;
         if (!existing.caption && ad.caption) existing.caption = ad.caption;
         if (!existing.title && ad.title) existing.title = ad.title;
+        if (!existing.ctaText && ad.ctaText) existing.ctaText = ad.ctaText;
         if (!existing.linkUrl && ad.linkUrl) existing.linkUrl = ad.linkUrl;
         if (!existing.thumbnailUrl && ad.thumbnailUrl) existing.thumbnailUrl = ad.thumbnailUrl;
         if (existing.mediaUrls.length === 0 && ad.mediaUrls.length > 0) existing.mediaUrls = ad.mediaUrls;
+        if (ad.secondaryProductUrls?.length) {
+          existing.secondaryProductUrls = Array.from(
+            new Set([...(existing.secondaryProductUrls || []), ...ad.secondaryProductUrls])
+          );
+        }
       }
     }
     const uniqueAds = Array.from(adMap.values());
 
     const archiveIdToUuid = new Map<string, string>();
+    const adArchiveToProductId = new Map<string, string>();
+    const matchedProductIds = new Set<string>();
     const CHUNK_SIZE = 50;
 
     // 3. Fast Bulk Upsert into `ads` table in chunks of 50
     if (uniqueAds.length > 0) {
       // Auto-link incoming ads with existing scraped_products matching landing URLs ($0 API tokens)
-      const batchUrls = uniqueAds
-        .map((a) => a.linkUrl)
-        .filter((u): u is string => Boolean(u && u.trim()));
+      const batchUrls: string[] = [];
+      for (const a of uniqueAds) {
+        if (a.linkUrl && a.linkUrl.trim()) batchUrls.push(a.linkUrl);
+        if (a.secondaryProductUrls?.length) {
+          for (const sec of a.secondaryProductUrls) {
+            if (sec && sec.trim()) batchUrls.push(sec);
+          }
+        }
+      }
       const urlMatcher = await batchFindProductIdsByUrls(batchUrls);
+      const observedDate = new Date(observedAt);
 
       for (let i = 0; i < uniqueAds.length; i += CHUNK_SIZE) {
         const chunk = uniqueAds.slice(i, i + CHUNK_SIZE);
-        const adInsertValues = chunk.map((a) => ({
-          adArchiveId: a.adArchiveId,
-          pageId: a.pageId || pageId,
-          pageName: a.pageName || pageRecord.displayName,
-          startedRunningOn: a.startedRunningOn ? new Date(a.startedRunningOn) : null,
-          caption: a.caption,
-          title: a.title,
-          ctaText: a.ctaText,
-          linkUrl: a.linkUrl,
-          productId: urlMatcher.getProductId(a.linkUrl),
-          mediaType: a.mediaType,
-          mediaUrls: a.mediaUrls,
-          thumbnailUrl: a.thumbnailUrl,
-          firstSeenAt: new Date(observedAt),
-          lastSeenAt: new Date(observedAt),
-          updatedAt: new Date(),
-          isArchived: false,
-          archivedAt: null,
-        }));
+        const adInsertValues = chunk.map((a) => {
+          let prodId = urlMatcher.getProductId(a.linkUrl);
+          if (!prodId && a.secondaryProductUrls?.length) {
+            for (const secUrl of a.secondaryProductUrls) {
+              const hit = urlMatcher.getProductId(secUrl);
+              if (hit) {
+                prodId = hit;
+                break;
+              }
+            }
+          }
+          if (prodId) {
+            matchedProductIds.add(prodId);
+          }
+
+          return {
+            adArchiveId: a.adArchiveId,
+            pageId: a.pageId || pageId,
+            pageName: a.pageName || pageRecord.displayName,
+            startedRunningOn: a.startedRunningOn ? new Date(a.startedRunningOn) : null,
+            caption: a.caption,
+            title: a.title,
+            ctaText: a.ctaText,
+            linkUrl: a.linkUrl,
+            productId: prodId,
+            mediaType: a.mediaType,
+            mediaUrls: a.mediaUrls,
+            thumbnailUrl: a.thumbnailUrl,
+            firstSeenAt: observedDate,
+            lastSeenAt: observedDate,
+            updatedAt: new Date(),
+            isArchived: false,
+            archivedAt: null,
+          };
+        });
 
         const upsertedChunk = await db
           .insert(ads)
           .values(adInsertValues)
           .onConflictDoUpdate({
             target: ads.adArchiveId,
-            set: {
-              pageName: sql`COALESCE(EXCLUDED.page_name, ${ads.pageName})`,
-              caption: sql`COALESCE(EXCLUDED.caption, ${ads.caption})`,
-              title: sql`COALESCE(EXCLUDED.title, ${ads.title})`,
-              ctaText: sql`COALESCE(EXCLUDED.cta_text, ${ads.ctaText})`,
-              productId: sql`COALESCE(${ads.productId}, EXCLUDED.product_id)`,
-              mediaType: sql`COALESCE(EXCLUDED.media_type, ${ads.mediaType})`,
-              mediaUrls: sql`CASE 
-                WHEN EXISTS (SELECT 1 FROM unnest(${ads.mediaUrls}) AS u WHERE u LIKE '%b2%' OR u LIKE '%backblazeb2%') THEN ${ads.mediaUrls}
-                WHEN array_length(EXCLUDED.media_urls, 1) > 0 THEN EXCLUDED.media_urls 
-                ELSE ${ads.mediaUrls} 
-              END`,
-              thumbnailUrl: sql`CASE 
-                WHEN ${ads.thumbnailUrl} LIKE 'https://f005.backblazeb2.com%' OR ${ads.thumbnailUrl} LIKE '%b2%' THEN ${ads.thumbnailUrl} 
-                ELSE COALESCE(EXCLUDED.thumbnail_url, ${ads.thumbnailUrl}) 
-              END`,
-              lastSeenAt: new Date(observedAt),
-              updatedAt: new Date(),
-              isArchived: false,
-              archivedAt: null,
-            },
+            set: buildAdConflictUpdateSet(observedDate),
           })
-          .returning({ id: ads.id, adArchiveId: ads.adArchiveId });
+          .returning({ id: ads.id, adArchiveId: ads.adArchiveId, productId: ads.productId });
 
         for (const row of upsertedChunk) {
           archiveIdToUuid.set(row.adArchiveId, row.id);
+          if (row.productId) {
+            adArchiveToProductId.set(row.adArchiveId, row.productId);
+            matchedProductIds.add(row.productId);
+          }
         }
       }
 
@@ -165,6 +183,7 @@ export async function handleBatchIngest(req: Request | NextRequest) {
           id: adObservations.id,
           adId: adObservations.adId,
           duplicationCount: adObservations.duplicationCount,
+          isActive: adObservations.isActive,
         })
         .from(adObservations)
         .where(eq(adObservations.creativeScanId, creativeScanId));
@@ -178,16 +197,14 @@ export async function handleBatchIngest(req: Request | NextRequest) {
 
         const existing = existingMap.get(adUuid);
         if (existing) {
-          if (ad.duplicationCount > existing.duplicationCount) {
-            await db
-              .update(adObservations)
-              .set({
-                duplicationCount: Math.max(ad.duplicationCount, existing.duplicationCount),
-                isActive: ad.isActive,
-                observedAt: new Date(observedAt),
-              })
-              .where(eq(adObservations.id, existing.id));
-          }
+          await db
+            .update(adObservations)
+            .set({
+              duplicationCount: Math.max(ad.duplicationCount, existing.duplicationCount),
+              isActive: ad.isActive,
+              observedAt: observedDate,
+            })
+            .where(eq(adObservations.id, existing.id));
         } else {
           newObservations.push({
             creativeScanId,
@@ -196,7 +213,7 @@ export async function handleBatchIngest(req: Request | NextRequest) {
             isActive: ad.isActive,
             duplicationCount: ad.duplicationCount,
             collationId: ad.collationId || null,
-            observedAt: new Date(observedAt),
+            observedAt: observedDate,
           });
         }
       }
@@ -221,7 +238,8 @@ export async function handleBatchIngest(req: Request | NextRequest) {
           );
       }
 
-      // 5. Breakout Detection & Chained E-Commerce Product Scraping
+      // 5. Breakout Detection & Chained E-Commerce Product Linking/Scraping
+      const resolvedUnmatchedUrls = new Map<string, string | null>();
       for (const ad of uniqueAds) {
         const adUuid = archiveIdToUuid.get(ad.adArchiveId);
         if (adUuid && ad.duplicationCount >= 3) {
@@ -233,8 +251,8 @@ export async function handleBatchIngest(req: Request | NextRequest) {
             trackedPageId,
             currentDuplication: ad.duplicationCount,
             startedRunningOn: ad.startedRunningOn ? new Date(ad.startedRunningOn) : null,
-            firstSeenAt: new Date(observedAt),
-            lastSeenAt: new Date(observedAt),
+            firstSeenAt: observedDate,
+            lastSeenAt: observedDate,
             mediaType: ad.mediaType,
             linkUrl: ad.linkUrl || null,
             isActive: ad.isActive,
@@ -243,25 +261,33 @@ export async function handleBatchIngest(req: Request | NextRequest) {
           );
         }
 
-        if (ad.linkUrl && ad.ctaText && /shop|order|buy|get offer/i.test(ad.ctaText)) {
-          // Avoid exhausting scraping API quota if the product is already matched ($0 API cost)
-          if (!urlMatcher.getProductId(ad.linkUrl)) {
-            if (process.env.DISABLE_CLOUD_SCRAPER === "true") {
-              // Runner batch mode (e.g. GitHub Actions): let follow-up runner step handle it
-            } else if (isTriggerDevConfigured()) {
-              tasks
-                .trigger("extract-product", {
-                  url: ad.linkUrl,
-                  pageId,
-                  workspaceId: pageRecord.workspaceId,
-                })
-                .catch(() => { });
-            } else {
-              enqueueProductScrape({
-                url: ad.linkUrl,
-                pageId,
+        const alreadyLinkedProductId = adArchiveToProductId.get(ad.adArchiveId) || urlMatcher.getProductId(ad.linkUrl);
+        if (adUuid && !alreadyLinkedProductId && ad.linkUrl && isProductAutoScrapeCandidate(ad.linkUrl, ad.ctaText)) {
+          const normKey = normalizeProductUrl(ad.linkUrl) || ad.linkUrl;
+          if (resolvedUnmatchedUrls.has(normKey)) {
+            const cachedProdId = resolvedUnmatchedUrls.get(normKey);
+            if (cachedProdId) {
+              await db
+                .update(ads)
+                .set({ productId: cachedProdId, updatedAt: new Date() })
+                .where(and(eq(ads.id, adUuid), isNull(ads.productId)));
+              matchedProductIds.add(cachedProdId);
+            }
+          } else {
+            try {
+              const prodRes = await linkAndAutoScrapeProduct({
+                adId: adUuid,
+                linkUrl: ad.linkUrl,
+                pageId: ad.pageId || pageId,
+                adCopy: ad.caption,
                 workspaceId: pageRecord.workspaceId,
-              }).catch(() => { });
+              });
+              resolvedUnmatchedUrls.set(normKey, prodRes?.productId || null);
+              if (prodRes?.productId) {
+                matchedProductIds.add(prodRes.productId);
+              }
+            } catch (prodErr: any) {
+              console.warn("[QStash Batch Ingest] Auto-scrape product notice:", prodErr?.message || prodErr);
             }
           }
         }
@@ -360,6 +386,7 @@ export async function handleBatchIngest(req: Request | NextRequest) {
 
     const nowTimestamp = new Date(observedAt);
     const trackedPageUpdates: Record<string, any> = {
+      status: "success",
       adCount: activeCreativeCount,
       lastCreativeScan: nowTimestamp,
       lastSuccessAt: nowTimestamp,
@@ -458,15 +485,27 @@ export async function handleBatchIngest(req: Request | NextRequest) {
       }
     }
 
+    // 8b. Backfill any unlinked page ads to matching products & refresh matched products
+    await syncMatchedProductsAndBackfillPageAds({
+      trackedPageId,
+      pageId: targetPageId,
+      workspaceId: pageRecord.workspaceId,
+      brandDomainId: pageRecord.brandDomainId,
+      matchedProductIds,
+      now: nowTimestamp,
+    });
+
     // 9. Invalidate Workspace, Brand & Product Caches
     if (pageRecord.workspaceId) {
       const wsId = pageRecord.workspaceId;
-      const targetPageId = pageRecord.pageId || pageId;
-      invalidateWorkspaceEntities(wsId).catch(() => { });
-      if (targetPageId) {
-        deleteByPrefix(`cache:brand:${wsId}:${targetPageId}:`).catch(() => { });
-      }
-      deleteByPrefix(`cache:brand:${wsId}:${trackedPageId}:`).catch(() => { });
+      const targetPageKey = (pageRecord.pageId || pageId || "").toLowerCase();
+      const brandPrefixes = Array.from(
+        new Set([targetPageKey, trackedPageId.toLowerCase()].filter(Boolean))
+      );
+      await Promise.allSettled([
+        invalidateWorkspaceEntities(wsId),
+        ...brandPrefixes.map((key) => deleteByPrefix(`cache:brand:${wsId}:${key}:`)),
+      ]);
     }
 
     return NextResponse.json({

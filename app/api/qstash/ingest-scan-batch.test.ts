@@ -27,6 +27,7 @@ describe("Batch Scan Ingestion API & Schema Suite (/api/qstash/ingest-scan-batch
       duplicationCount: 4,
       collationId: "collation-abc",
       isActive: true,
+      secondaryProductUrls: ["https://example.com/products/card-2"],
     };
 
     const parsed = RawAdItemSchema.safeParse(raw);
@@ -36,6 +37,7 @@ describe("Batch Scan Ingestion API & Schema Suite (/api/qstash/ingest-scan-batch
       assert.strictEqual(parsed.data.duplicationCount, 4);
       assert.strictEqual(parsed.data.mediaType, "video");
       assert.strictEqual(parsed.data.isActive, true);
+      assert.deepStrictEqual(parsed.data.secondaryProductUrls, ["https://example.com/products/card-2"]);
     }
   });
 

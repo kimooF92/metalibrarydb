@@ -20,6 +20,7 @@ export const RawAdItemSchema = z.object({
   duplicationCount: z.number().int().min(1).default(1),
   collationId: z.string().nullable().optional(),
   isActive: z.boolean().default(true),
+  secondaryProductUrls: z.array(z.string()).max(20).optional(),
 });
 
 export type RawAdItem = z.infer<typeof RawAdItemSchema>;

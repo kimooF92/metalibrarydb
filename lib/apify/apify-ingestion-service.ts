@@ -1,12 +1,18 @@
 import { db } from "@/db";
 import { ads, adObservations, creativeScans, trackedPages, brandDomains, scrapedProducts, queue } from "@/db/schema";
 import { eq, and, sql, desc, ne, isNull, or, inArray } from "drizzle-orm";
-import { uploadMediaWithHashing, isB2Configured, registerPendingB2Upload } from "@/lib/b2-storage";
+import { uploadMediaWithHashing, isB2Configured, registerPendingB2Upload, waitForB2UploadsDrain } from "@/lib/b2-storage";
 import { linkAndAutoScrapeProduct } from "@/lib/product-ingest";
 import { checkAndRecordBreakout } from "@/lib/breakout-detector";
 import { resolveDestinationUrl } from "@/lib/utils";
 import { selectBestProductCandidateUrl } from "@/lib/discovery-product-selector";
-import { batchFindProductIdsByUrls } from "@/lib/product-url-matcher";
+import {
+  batchFindProductIdsByUrls,
+  normalizeProductUrl,
+  syncMatchedProductsAndBackfillPageAds,
+} from "@/lib/product-url-matcher";
+import { buildAdConflictUpdateSet, isStrictPermanentMediaUrl } from "@/lib/ad-upsert-utils";
+import { deleteByPrefix, invalidateWorkspaceEntities } from "@/lib/cache-service";
 import { extractStoreDomain } from "@/lib/url-parser";
 import {
   extractAdArchiveId,
@@ -110,6 +116,8 @@ export async function ingestApifyDatasetItems(
     }
   }
   const urlMatcher = await batchFindProductIdsByUrls(candidateUrls);
+  const matchedProductIds = new Set<string>();
+  const resolvedUnmatchedUrls = new Map<string, string | null>();
 
   for (const item of items) {
     const adArchiveId = extractAdArchiveId(item);
@@ -171,8 +179,8 @@ export async function ingestApifyDatasetItems(
     const cards = Array.isArray(item.snapshot?.cards)
       ? item.snapshot.cards
       : Array.isArray(item.cards)
-      ? item.cards
-      : [];
+        ? item.cards
+        : [];
     const primaryCardUrl = cards[0]?.link_url ? resolveDestinationUrl(cards[0].link_url) : null;
     const topLevelUrl = resolveDestinationUrl(
       item.linkUrl ||
@@ -210,10 +218,27 @@ export async function ingestApifyDatasetItems(
     const { mediaType, mediaUrls: rawMediaUrls, thumbnailUrl: rawThumbnailUrl } = extractMedia(item);
     const duplicationCount = Math.max(1, Number(item.duplicationCount || item.collatedCount || 1));
 
-    const matchedProductId = effectiveLinkUrl ? urlMatcher.getProductId(effectiveLinkUrl) : null;
+    const secondaryCardUrls = cards
+      .slice(1)
+      .map((c: any) => (c?.link_url ? resolveDestinationUrl(c.link_url) : null))
+      .filter((u: string | null): u is string => Boolean(u));
+
+    let matchedProductId = effectiveLinkUrl ? urlMatcher.getProductId(effectiveLinkUrl) : null;
+    if (!matchedProductId && secondaryCardUrls.length > 0) {
+      for (const secUrl of secondaryCardUrls) {
+        const hit = urlMatcher.getProductId(secUrl);
+        if (hit) {
+          matchedProductId = hit;
+          break;
+        }
+      }
+    }
+    if (matchedProductId) {
+      matchedProductIds.add(matchedProductId);
+    }
 
     // 1. Strict Ad De-duplication: Upsert canonical ad record by adArchiveId immediately
-    // Preserves permanent Backblaze B2 URLs using SQL conditional expressions (BUG-11 mitigation)
+    // Strictly preserves permanent Backblaze B2 URLs while refreshing expired Meta CDN URLs
     const [upsertedAd] = await db
       .insert(ads)
       .values({
@@ -234,100 +259,102 @@ export async function ingestApifyDatasetItems(
       })
       .onConflictDoUpdate({
         target: ads.adArchiveId,
-        set: {
-          pageName: sql`COALESCE(EXCLUDED.page_name, ${ads.pageName})`,
-          caption: sql`COALESCE(EXCLUDED.caption, ${ads.caption})`,
-          title: sql`COALESCE(EXCLUDED.title, ${ads.title})`,
-          ctaText: sql`COALESCE(EXCLUDED.cta_text, ${ads.ctaText})`,
-          productId: sql`COALESCE(${ads.productId}, EXCLUDED.product_id)`,
-          mediaType: sql`COALESCE(EXCLUDED.media_type, ${ads.mediaType})`,
-          mediaUrls: sql`CASE 
-            WHEN EXISTS (SELECT 1 FROM unnest(${ads.mediaUrls}) AS u WHERE u LIKE '%b2%' OR u LIKE '%backblazeb2%') THEN ${ads.mediaUrls}
-            ELSE COALESCE(EXCLUDED.media_urls, ${ads.mediaUrls})
-          END`,
-          thumbnailUrl: sql`CASE 
-            WHEN ${ads.thumbnailUrl} LIKE '%b2%' OR ${ads.thumbnailUrl} LIKE '%backblazeb2%' THEN ${ads.thumbnailUrl}
-            ELSE COALESCE(EXCLUDED.thumbnail_url, ${ads.thumbnailUrl})
-          END`,
-          lastSeenAt: now,
-          updatedAt: now,
-          isArchived: false,
-          archivedAt: null,
-        },
+        set: buildAdConflictUpdateSet(now),
       })
-      .returning({ id: ads.id });
+      .returning({
+        id: ads.id,
+        mediaUrls: ads.mediaUrls,
+        thumbnailUrl: ads.thumbnailUrl,
+        productId: ads.productId,
+      });
 
-    // 2. Best-effort background Backblaze B2 media backup (tracked in drain queue)
-    if (isB2Configured()) {
-      registerPendingB2Upload(
-        (async () => {
-          try {
-            let updatedMediaUrls = rawMediaUrls;
-            let updatedThumb = rawThumbnailUrl;
-            let detectedMediaHash: string | null = null;
-            let detectedPerceptualHash: string | null = null;
-            let hasChange = false;
+    if (upsertedAd?.productId) {
+      matchedProductIds.add(upsertedAd.productId);
+    }
 
-            // 1. Process all media assets (Videos, Image Ads, Carousel cards)
-            if (rawMediaUrls.length > 0) {
-              const storedMediaUrls = await Promise.all(
-                rawMediaUrls.map(async (url, idx) => {
-                  if (url.includes("backblazeb2.com") || url.includes("/api/spy/b2-media") || url.includes("files.catbox.moe")) return url;
-                  const isUrlVid =
-                    mediaType === "video" ||
-                    url.includes(".mp4") ||
-                    url.includes("/videos/") ||
-                    url.includes("video.") ||
-                    url.includes("fbcdn.net/o1/v/");
-                  
-                  // Skip uploading heavy full MP4 to storage to save 99.8% bandwidth & storage
-                  if (isUrlVid) return url;
+    // 2. Best-effort background Backblaze B2 media backup (only for non-permanent images/thumbnails)
+    if (isB2Configured() && upsertedAd) {
+      const currentMediaUrls = upsertedAd.mediaUrls || rawMediaUrls;
+      const currentThumb = upsertedAd.thumbnailUrl || rawThumbnailUrl;
+      const needsMediaBackup = currentMediaUrls.some((url) => {
+        if (isStrictPermanentMediaUrl(url)) return false;
+        const isUrlVid =
+          mediaType === "video" ||
+          url.includes(".mp4") ||
+          url.includes("/videos/") ||
+          url.includes("video.") ||
+          url.includes("fbcdn.net/o1/v/");
+        return !isUrlVid;
+      });
+      const needsThumbBackup = Boolean(currentThumb && !isStrictPermanentMediaUrl(currentThumb));
 
-                  const uploadRes = await uploadMediaWithHashing(url, "images", `${adArchiveId}_${idx}`).catch(() => null);
-                  if (uploadRes?.url) {
-                    hasChange = true;
-                    if (uploadRes.mediaHash && !detectedMediaHash) detectedMediaHash = uploadRes.mediaHash;
-                    if (uploadRes.perceptualHash && !detectedPerceptualHash) detectedPerceptualHash = uploadRes.perceptualHash;
-                    return uploadRes.url;
-                  }
-                  return url;
-                })
-              );
-              updatedMediaUrls = storedMediaUrls;
-            }
+      if (needsMediaBackup || needsThumbBackup) {
+        registerPendingB2Upload(
+          (async () => {
+            try {
+              let updatedMediaUrls = currentMediaUrls;
+              let updatedThumb = currentThumb;
+              let detectedMediaHash: string | null = null;
+              let detectedPerceptualHash: string | null = null;
+              let hasChange = false;
 
-            // 2. Process Thumbnail / Image media
-            if (rawThumbnailUrl) {
-              if (!rawThumbnailUrl.includes("backblazeb2.com") && !rawThumbnailUrl.includes("/api/spy/b2-media")) {
-                const thumbRes = await uploadMediaWithHashing(rawThumbnailUrl, "thumbnails", adArchiveId).catch(() => null);
-                if (thumbRes?.url) {
+              if (needsMediaBackup && currentMediaUrls.length > 0) {
+                const storedMediaUrls = await Promise.all(
+                  currentMediaUrls.map(async (url, idx) => {
+                    if (isStrictPermanentMediaUrl(url)) return url;
+                    const isUrlVid =
+                      mediaType === "video" ||
+                      url.includes(".mp4") ||
+                      url.includes("/videos/") ||
+                      url.includes("video.") ||
+                      url.includes("fbcdn.net/o1/v/");
+
+                    // Skip uploading heavy full MP4 to storage to save 99.8% bandwidth & storage
+                    if (isUrlVid) return url;
+
+                    const uploadRes = await uploadMediaWithHashing(url, "images", `${adArchiveId}_${idx}`).catch(() => null);
+                    if (uploadRes?.url && isStrictPermanentMediaUrl(uploadRes.url)) {
+                      hasChange = true;
+                      if (uploadRes.mediaHash && !detectedMediaHash) detectedMediaHash = uploadRes.mediaHash;
+                      if (uploadRes.perceptualHash && !detectedPerceptualHash) detectedPerceptualHash = uploadRes.perceptualHash;
+                      return uploadRes.url;
+                    }
+                    return url;
+                  })
+                );
+                updatedMediaUrls = storedMediaUrls;
+              }
+
+              if (needsThumbBackup && currentThumb) {
+                const thumbRes = await uploadMediaWithHashing(currentThumb, "thumbnails", adArchiveId).catch(() => null);
+                if (thumbRes?.url && isStrictPermanentMediaUrl(thumbRes.url)) {
                   updatedThumb = thumbRes.url;
                   if (thumbRes.mediaHash && !detectedMediaHash) detectedMediaHash = thumbRes.mediaHash;
                   if (thumbRes.perceptualHash) detectedPerceptualHash = thumbRes.perceptualHash;
                   hasChange = true;
                 }
               }
-            }
 
-            if (hasChange || detectedMediaHash || detectedPerceptualHash) {
-              const updatePayload: Record<string, any> = {
-                mediaUrls: updatedMediaUrls,
-                thumbnailUrl: updatedThumb,
-                updatedAt: new Date(),
-              };
-              if (updatedThumb && (updatedThumb.includes("b2") || updatedThumb.includes("backblaze"))) {
-                updatePayload.thumbnailStoragePath = `b2/thumbnails/${detectedMediaHash || adArchiveId}.webp`;
+              if (hasChange || detectedMediaHash || detectedPerceptualHash) {
+                const updatePayload: Record<string, any> = {
+                  mediaUrls: updatedMediaUrls,
+                  thumbnailUrl: updatedThumb,
+                  updatedAt: new Date(),
+                };
+                if (updatedThumb && (updatedThumb.includes("/api/spy/b2-media") || updatedThumb.includes("backblazeb2.com"))) {
+                  updatePayload.thumbnailStoragePath = `b2/thumbnails/${detectedMediaHash || adArchiveId}.webp`;
+                }
+                if (detectedMediaHash) updatePayload.mediaHash = detectedMediaHash;
+                if (detectedPerceptualHash) updatePayload.perceptualHash = detectedPerceptualHash;
+                await db
+                  .update(ads)
+                  .set(updatePayload)
+                  .where(eq(ads.adArchiveId, adArchiveId));
               }
-              if (detectedMediaHash) updatePayload.mediaHash = detectedMediaHash;
-              if (detectedPerceptualHash) updatePayload.perceptualHash = detectedPerceptualHash;
-              await db
-                .update(ads)
-                .set(updatePayload)
-                .where(eq(ads.adArchiveId, adArchiveId));
-            }
-          } catch {}
-        })()
-      );
+            } catch { }
+          })()
+        );
+      }
     }
 
     if (upsertedAd) {
@@ -344,7 +371,7 @@ export async function ingestApifyDatasetItems(
         if (priorObs) {
           priorDuplication = priorObs.duplicationCount;
         }
-      } catch {}
+      } catch { }
 
       // 2b. Strict Observation De-duplication: Check if observation already exists for (creativeScanId, adId)
       const existingObservation = await db.query.adObservations.findFirst({
@@ -403,18 +430,34 @@ export async function ingestApifyDatasetItems(
 
       // 3. Automated Product Landing Page Extraction & Background Scraper Trigger
       // Avoid triggering redundant scraping if the product was already matched ($0 API tokens)
-      if (effectiveLinkUrl && !matchedProductId) {
+      if (effectiveLinkUrl && !matchedProductId && !upsertedAd.productId) {
         try {
-          const effectiveWsId = pageRecord?.workspaceId || null;
-          const prodRes = await linkAndAutoScrapeProduct({
-            adId: upsertedAd.id,
-            linkUrl: effectiveLinkUrl,
-            pageId: (pageId && !pageId.includes("-")) ? pageId : (detectedPageId && !detectedPageId.includes("-") ? detectedPageId : null),
-            adCopy: caption,
-            workspaceId: effectiveWsId,
-          });
-          if (prodRes?.isNew) {
-            newProductsCount++;
+          const normKey = normalizeProductUrl(effectiveLinkUrl) || effectiveLinkUrl;
+          if (resolvedUnmatchedUrls.has(normKey)) {
+            const cachedProdId = resolvedUnmatchedUrls.get(normKey);
+            if (cachedProdId) {
+              await db
+                .update(ads)
+                .set({ productId: cachedProdId, updatedAt: now })
+                .where(and(eq(ads.id, upsertedAd.id), isNull(ads.productId)));
+              matchedProductIds.add(cachedProdId);
+            }
+          } else {
+            const effectiveWsId = pageRecord?.workspaceId || null;
+            const prodRes = await linkAndAutoScrapeProduct({
+              adId: upsertedAd.id,
+              linkUrl: effectiveLinkUrl,
+              pageId: (pageId && !pageId.includes("-")) ? pageId : (detectedPageId && !detectedPageId.includes("-") ? detectedPageId : null),
+              adCopy: caption,
+              workspaceId: effectiveWsId,
+            });
+            resolvedUnmatchedUrls.set(normKey, prodRes?.productId || null);
+            if (prodRes?.productId) {
+              matchedProductIds.add(prodRes.productId);
+            }
+            if (prodRes?.isNew) {
+              newProductsCount++;
+            }
           }
         } catch (e: any) {
           console.warn(`[Apify Ingest] Auto-scrape product warning for ${adArchiveId}:`, e.message);
@@ -429,7 +472,7 @@ export async function ingestApifyDatasetItems(
   let config: any = {};
   try {
     config = JSON.parse(scanRecord.configSnapshot || "{}");
-  } catch {}
+  } catch { }
 
   const isOfficialPageTarget = Boolean(
     pageRecord && (
@@ -512,7 +555,7 @@ export async function ingestApifyDatasetItems(
             )
           )
         );
-    } catch {}
+    } catch { }
   }
 
   if (candidatePages.length > 1 && pageRecord && pageRecord.searchType !== "page") {
@@ -623,7 +666,7 @@ export async function ingestApifyDatasetItems(
                 )
               )
             );
-        } catch {}
+        } catch { }
       }
 
       if (!pageRecord.brandDomainId || !pageRecord.canonicalDomain) {
@@ -859,6 +902,44 @@ export async function ingestApifyDatasetItems(
     }
   } catch (err) {
     console.error("[Apify Ingest] Error updating ad count and pairing creative scan:", err);
+  }
+
+  // Link any remaining unlinked page ads to matching products & refresh matched products
+  await syncMatchedProductsAndBackfillPageAds({
+    trackedPageId: finalTrackedPageId,
+    pageId: effectivePageId,
+    workspaceId: pageRecord?.workspaceId || null,
+    brandDomainId: pageUpdates.brandDomainId || pageRecord?.brandDomainId || null,
+    matchedProductIds,
+    now,
+  });
+
+  // Drain pending Backblaze B2 media uploads within serverless budget so fresh permanent URLs persist
+  if (isB2Configured()) {
+    await waitForB2UploadsDrain(12000).catch(() => { });
+  }
+
+  // Always invalidate workspace & brand caches after scan ingestion (even when archivedCount === 0)
+  if (pageRecord?.workspaceId) {
+    const wsId = pageRecord.workspaceId;
+    const brandKeys = Array.from(
+      new Set(
+        [
+          finalTrackedPageId,
+          trackedPageId,
+          effectivePageId,
+          pageRecord.pageId,
+          resolvedStoreDomain,
+        ]
+          .filter((k): k is string => Boolean(k && k !== "0"))
+          .map((k) => k.toLowerCase())
+      )
+    );
+
+    await Promise.allSettled([
+      invalidateWorkspaceEntities(wsId, ["pages", "products", "spy_ads", "dashboard:overview"]),
+      ...brandKeys.map((bk) => deleteByPrefix(`cache:brand:${wsId}:${bk}:`)),
+    ]);
   }
 
   // Log central Ad Spy notification

@@ -139,6 +139,41 @@ export function readScanCheckpoint(scanId: string): {
 }
 
 /**
+ * Lists remaining `.jsonl` checkpoint files on disk sorted oldest-first by mtime.
+ */
+export function listPendingScanCheckpoints(): Array<{
+  scanId: string;
+  filePath: string;
+  mtimeMs: number;
+}> {
+  if (!fs.existsSync(CHECKPOINT_DIR)) return [];
+
+  const pending: Array<{ scanId: string; filePath: string; mtimeMs: number }> = [];
+  try {
+    const entries = fs.readdirSync(CHECKPOINT_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+      const fullPath = path.join(CHECKPOINT_DIR, entry.name);
+      try {
+        const stat = fs.statSync(fullPath);
+        pending.push({
+          scanId: entry.name.slice(0, -".jsonl".length),
+          filePath: fullPath,
+          mtimeMs: stat.mtimeMs,
+        });
+      } catch {
+        // Ignore transient stat failure
+      }
+    }
+  } catch {
+    // Ignore directory read errors
+  }
+
+  pending.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  return pending;
+}
+
+/**
  * Removes the checkpoint file once ads have been safely ingested.
  */
 export function cleanupScanCheckpoint(scanId: string): void {

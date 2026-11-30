@@ -3,7 +3,6 @@ import { db } from "@/db";
 import { ads, adObservations, trackedPages, scrapedProducts } from "@/db/schema";
 import { eq, ilike, gte, lte, and, sql, desc, asc, or, not, inArray, isNull } from "drizzle-orm";
 import { validateApiSecret } from "@/lib/api-guard";
-import { syncApifyRuns } from "@/lib/apify-sync";
 import { calculateWinnerScore } from "@/lib/winner-score";
 import { enrichAdsWithProductClusters } from "@/lib/product-clustering";
 import { enrichAdsWithCreativeClusters, getDeduplicatedCreativeHeroAds } from "@/lib/creative-clustering";

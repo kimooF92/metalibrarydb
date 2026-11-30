@@ -58,6 +58,29 @@ export function getAppBaseUrl(): string {
 }
 
 /**
+ * Returns true only when the configured callback URL is publicly reachable by Upstash QStash.
+ */
+export function isPublicQStashCallbackUrl(url: string = getAppBaseUrl()): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local")
+    ) {
+      return false;
+    }
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Generates a stable deduplication ID from a prefix and unique key (e.g. normalized URL).
  */
 export function getDeduplicationId(prefix: string, key: string): string {

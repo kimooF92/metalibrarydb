@@ -1,5 +1,133 @@
+import { eq } from "drizzle-orm";
+import { db } from "../../db";
+import { creativeScans, trackedPages } from "../../db/schema";
 import { resetStuckJobs, enqueueAllPagesForRefresh } from "../repositories/queue-repo";
 import { purgeOldRawExtracts } from "../repositories/scan-history-repo";
+import {
+  listPendingScanCheckpoints,
+  readScanCheckpoint,
+  cleanupScanCheckpoint,
+} from "../scanners/checkpoint-service";
+import { dispatchIngestBatches } from "../scanners/ad-spy-crawler";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Replays leftover on-disk `.jsonl` creative scan checkpoints left behind by
+ * interrupted or hard-killed (`SIGKILL` / OOM) local worker runs before stuck
+ * jobs are swept. Always ingests with `scanQuality: "partial"` so captured ads,
+ * B2 thumbnails, observations, and product links are persisted without falsely
+ * archiving un-crawled ads.
+ */
+export async function replayPendingScanCheckpoints(): Promise<{
+  replayedScans: number;
+  recoveredAds: number;
+}> {
+  const pending = listPendingScanCheckpoints();
+  if (pending.length === 0) {
+    return { replayedScans: 0, recoveredAds: 0 };
+  }
+
+  let replayedScans = 0;
+  let recoveredAdsTotal = 0;
+
+  for (const item of pending) {
+    if (!UUID_RE.test(item.scanId)) {
+      continue;
+    }
+
+    try {
+      const scanRecord = await db.query.creativeScans.findFirst({
+        where: eq(creativeScans.id, item.scanId),
+        columns: {
+          id: true,
+          trackedPageId: true,
+          status: true,
+          extractedCount: true,
+        },
+      });
+
+      if (!scanRecord) {
+        cleanupScanCheckpoint(item.scanId);
+        continue;
+      }
+
+      if (scanRecord.status === "completed" && (scanRecord.extractedCount || 0) > 0) {
+        cleanupScanCheckpoint(item.scanId);
+        continue;
+      }
+
+      const pageRecord = await db.query.trackedPages.findFirst({
+        where: eq(trackedPages.id, scanRecord.trackedPageId),
+        columns: {
+          id: true,
+          pageId: true,
+          displayName: true,
+        },
+      });
+
+      if (!pageRecord) {
+        cleanupScanCheckpoint(item.scanId);
+        continue;
+      }
+
+      const { ads: checkpointAds, skippedCorruptLines } = readScanCheckpoint(item.scanId);
+      if (skippedCorruptLines > 0) {
+        console.warn(
+          `[Checkpoint Replay] ⚠️ Skipped ${skippedCorruptLines} truncated/corrupt line(s) in scan ${item.scanId}.`
+        );
+      }
+
+      if (checkpointAds.length === 0) {
+        cleanupScanCheckpoint(item.scanId);
+        continue;
+      }
+
+      const numericDbPageId =
+        pageRecord.pageId && /^\d{6,25}$/.test(pageRecord.pageId.trim())
+          ? pageRecord.pageId.trim()
+          : null;
+      const numericAdPageId =
+        checkpointAds.find((ad) => ad.pageId && /^\d{6,25}$/.test(ad.pageId.trim()))?.pageId.trim() || null;
+      const resolvedPageId = numericDbPageId || numericAdPageId;
+
+      const extractedPageIds = Array.from(
+        new Set([
+          ...(resolvedPageId ? [resolvedPageId] : []),
+          ...checkpointAds
+            .map((ad) => ad.pageId?.trim())
+            .filter((id): id is string => Boolean(id && id !== "0")),
+        ])
+      );
+
+      console.log(
+        `[Checkpoint Replay] 🔄 Recovering ${checkpointAds.length} ad(s) for interrupted scan ${item.scanId} ("${pageRecord.displayName}")...`
+      );
+
+      await dispatchIngestBatches({
+        creativeScanId: item.scanId,
+        trackedPageId: scanRecord.trackedPageId,
+        resolvedPageId,
+        resolvedPageName: pageRecord.displayName || null,
+        fallbackDisplayName: pageRecord.displayName || null,
+        extractedPageIds,
+        metaReportedCount: null,
+        observedAtIso: new Date().toISOString(),
+        scanQuality: "partial",
+        adsList: checkpointAds,
+      });
+
+      cleanupScanCheckpoint(item.scanId);
+      replayedScans++;
+      recoveredAdsTotal += checkpointAds.length;
+    } catch (replayErr: unknown) {
+      const msg = replayErr instanceof Error ? replayErr.message : String(replayErr);
+      console.warn(`[Checkpoint Replay] Notice for scan ${item.scanId} (keeping checkpoint on disk): ${msg}`);
+    }
+  }
+
+  return { replayedScans, recoveredAds: recoveredAdsTotal };
+}
 
 export interface StartupMaintenanceOptions {
   isCoordinator: boolean;
@@ -13,6 +141,7 @@ export interface StartupMaintenanceOptions {
 export async function runStartupMaintenance(options: StartupMaintenanceOptions) {
   if (!options.isCoordinator || options.shouldSkipEnqueue) return;
 
+  await replayPendingScanCheckpoints();
   await resetStuckJobs();
 
   if (options.shouldRefreshAll) {

@@ -9,7 +9,7 @@ import { normalizeProductUrl } from "@/lib/firecrawl";
 import { getCleanDomain } from "@/lib/utils";
 import { PRIVATE_AUTH_VARY, PRIVATE_READ_CACHE_CONTROL } from "@/lib/http-cache";
 import { getActiveWorkspace } from "@/lib/workspace-server";
-import { getCached, setCached, acquireLock, releaseLock, isLockOwner } from "@/lib/cache-service";
+import { getCached, setCached, acquireLock, releaseLock, isLockOwner, getEntityCacheVersion } from "@/lib/cache-service";
 import { computeBrandCadence } from "@/lib/brand-cadence";
 
 
@@ -330,12 +330,16 @@ export async function GET(
     const isProductsOnly = req.nextUrl.searchParams.get("scope") === "products";
     const modeSuffix = isProductsOnly ? ":products" : isLean ? ":lean" : "";
 
-    // Tenant-safe canonical cache lookup with mode suffix
+    // Tenant-safe canonical cache lookup with generational version + mode suffix
     const forceRefresh = req.nextUrl.searchParams.get("_t") !== null || req.nextUrl.searchParams.get("refresh") === "true";
-    const cacheKey = `cache:brand:${activeWorkspace.id}:${canonicalBrandId}:${filterSisterPageId || "all"}${modeSuffix}`;
+    const [adsVersion, productsVersion] = await Promise.all([
+      getEntityCacheVersion(activeWorkspace.id, "spy_ads"),
+      getEntityCacheVersion(activeWorkspace.id, "products"),
+    ]);
+    const cacheKey = `cache:brand:${activeWorkspace.id}:v${adsVersion}_${productsVersion}:${canonicalBrandId}:${filterSisterPageId || "all"}${modeSuffix}`;
 
     if (!forceRefresh) {
-      const cached = await getCached<any>(cacheKey, { l1MaxTtlMs: 300 * 1000 });
+      const cached = await getCached<any>(cacheKey, { l1MaxTtlMs: 15_000 });
       if (cached) {
         return NextResponse.json(cached, {
           headers: {
@@ -359,7 +363,7 @@ export async function GET(
       for (const delay of backoffMs) {
         followerWaitMs += delay;
         await new Promise((r) => setTimeout(r, delay));
-        const cachedRetry = await getCached<any>(cacheKey, { l1MaxTtlMs: 300 * 1000 });
+        const cachedRetry = await getCached<any>(cacheKey, { l1MaxTtlMs: 15_000 });
         if (cachedRetry) {
           return NextResponse.json(cachedRetry, {
             headers: {
@@ -700,7 +704,7 @@ export async function GET(
       };
 
       if (lockToken && lockKey && (await isLockOwner(lockKey, lockToken))) {
-        await setCached(cacheKey, productsPayload, 300, { l1MaxTtlMs: 300 * 1000 });
+        await setCached(cacheKey, productsPayload, 300, { l1MaxTtlMs: 15_000 });
       }
 
       return NextResponse.json(productsPayload, {
@@ -1196,7 +1200,7 @@ export async function GET(
     // Prevents expired/superseded calculations from overwriting fresh cache.
     if (lockToken && lockKey && (await isLockOwner(lockKey, lockToken))) {
       const tCwStart = performance.now();
-      await setCached(cacheKey, responsePayload, 300, { l1MaxTtlMs: 300 * 1000 });
+      await setCached(cacheKey, responsePayload, 300, { l1MaxTtlMs: 15_000 });
       tCacheWrite = performance.now() - tCwStart;
     }
 

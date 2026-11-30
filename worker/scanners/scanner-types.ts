@@ -22,6 +22,7 @@ export interface SpyScanOutcome {
   extractedCount: number;
   newProductsCount?: number;
   extractedPageIds?: string[];
+  deferredIngestion?: boolean;
   failureReason?: "captcha" | "rate_limited" | "payload_not_found" | "parse_error" | "timeout";
   outcomeDetails?: string;
 }

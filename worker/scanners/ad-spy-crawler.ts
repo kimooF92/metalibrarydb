@@ -1,7 +1,7 @@
 import { Page, Response } from "playwright";
 import { db } from "../../db";
 import { ads, adObservations, trackedPages, scanHistory, brandDomains, scrapedProducts } from "../../db/schema";
-import { eq, sql, and, desc, ne, isNull, or } from "drizzle-orm";
+import { eq, sql, and, desc, ne, isNull, or, inArray } from "drizzle-orm";
 import { checkAndRecordBreakout } from "../../lib/breakout-detector";
 import { extractAdsFromDOM, extractPageIdsFromPage } from "../dom-scanner";
 import { extractMedia, extractPageInfo } from "../../lib/apify-ingest";
@@ -18,7 +18,9 @@ import {
   readScanCheckpoint,
   cleanupScanCheckpoint,
 } from "./checkpoint-service";
-import { isQStashConfigured, dispatchBatchToQStash } from "../../lib/qstash";
+import { isQStashConfigured, isPublicQStashCallbackUrl, dispatchBatchToQStash } from "../../lib/qstash";
+import { isB2Configured } from "../../lib/b2-storage";
+import { isStrictPermanentMediaUrl, isVideoLikeUrl } from "../../lib/ad-upsert-utils";
 import type { BatchIngestPayload } from "../../lib/qstash-types";
 
 export type { ExtractedAdData, SpyScanOutcome };
@@ -225,11 +227,29 @@ function serializeStartDate(value: Date | string | null | undefined): string | n
 }
 
 /**
- * Dispatches extracted ads to the ingestion endpoint. Uses a single QStash
- * message for <=100 ads and sequential in-process `handleBatchIngest` chunks
- * for larger crawls to preserve commit order and full-set reconciliation.
+ * Returns true only when QStash dispatch is explicitly opted in for the local worker
+ * AND QStash credentials + a public callback URL are configured.
+ * By default, the local worker ingests all batches directly in-process to preserve
+ * commit reliability, avoid stale Vercel deployments, and prevent quota/webhook loss.
  */
-async function dispatchIngestBatches(params: {
+export function shouldUseQStashForWorkerIngestion(options?: {
+  envFlag?: string;
+  qstashConfigured?: boolean;
+  publicCallbackUrl?: boolean;
+}): boolean {
+  const flag = options?.envFlag ?? process.env.WORKER_USE_QSTASH;
+  if (flag !== "true") return false;
+  const configured = options?.qstashConfigured ?? isQStashConfigured();
+  const publicUrl = options?.publicCallbackUrl ?? isPublicQStashCallbackUrl();
+  return Boolean(configured && publicUrl);
+}
+
+/**
+ * Dispatches extracted ads directly to in-process `handleBatchIngest` chunks with retries
+ * by default (zero QStash hop loss). Uses a single atomic QStash message for <=100 ads only
+ * when `WORKER_USE_QSTASH=true` and a public callback URL is configured.
+ */
+export async function dispatchIngestBatches(params: {
   creativeScanId: string;
   trackedPageId: string;
   resolvedPageId: string | null;
@@ -240,7 +260,7 @@ async function dispatchIngestBatches(params: {
   observedAtIso: string;
   scanQuality: "complete" | "partial";
   adsList: ExtractedAdData[];
-}): Promise<void> {
+}): Promise<{ dispatchedViaQStash: boolean }> {
   const {
     creativeScanId,
     trackedPageId,
@@ -270,13 +290,81 @@ async function dispatchIngestBatches(params: {
     duplicationCount: a.duplicationCount || 1,
     collationId: a.collationId || null,
     isActive: a.isActive ?? true,
+    secondaryProductUrls: a.secondaryProductUrls && a.secondaryProductUrls.length > 0 ? a.secondaryProductUrls : undefined,
   }));
+
+  // Persist permanent Backblaze B2 thumbnails/images when configured, skipping already-backed-up ads
+  if (isB2Configured() && mappedAds.length > 0) {
+    try {
+      const archiveIds = mappedAds.map((a) => a.adArchiveId);
+      const existingMediaMap = new Map<string, { thumbnailUrl: string | null; mediaUrls: string[] | null }>();
+
+      for (let i = 0; i < archiveIds.length; i += 200) {
+        const chunkIds = archiveIds.slice(i, i + 200);
+        const existingRows = await db
+          .select({
+            adArchiveId: ads.adArchiveId,
+            thumbnailUrl: ads.thumbnailUrl,
+            mediaUrls: ads.mediaUrls,
+          })
+          .from(ads)
+          .where(inArray(ads.adArchiveId, chunkIds));
+        for (const row of existingRows) {
+          existingMediaMap.set(row.adArchiveId, {
+            thumbnailUrl: row.thumbnailUrl,
+            mediaUrls: row.mediaUrls,
+          });
+        }
+      }
+
+      const adsNeedingMediaBackup = mappedAds.filter((a) => {
+        const existing = existingMediaMap.get(a.adArchiveId);
+        const thumbPermanent = isStrictPermanentMediaUrl(existing?.thumbnailUrl);
+        const hasPermanentImage = (existing?.mediaUrls || []).some(
+          (u) => isStrictPermanentMediaUrl(u) && !isVideoLikeUrl(u)
+        );
+        const hasImageToUpload = a.mediaUrls.some((u) => !isVideoLikeUrl(u) && !isStrictPermanentMediaUrl(u));
+        const hasThumbToUpload = Boolean(a.thumbnailUrl && !isStrictPermanentMediaUrl(a.thumbnailUrl));
+        return (!thumbPermanent && hasThumbToUpload) || (!hasPermanentImage && hasImageToUpload);
+      });
+
+      if (adsNeedingMediaBackup.length > 0) {
+        const CONCURRENCY = 4;
+        let cursor = 0;
+        const workerCount = Math.min(CONCURRENCY, adsNeedingMediaBackup.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < adsNeedingMediaBackup.length) {
+              const target = adsNeedingMediaBackup[cursor++];
+              if (!target) break;
+              try {
+                const processed = await processAdMedia({
+                  adArchiveId: target.adArchiveId,
+                  mediaUrls: target.mediaUrls,
+                  thumbnailUrl: target.thumbnailUrl,
+                  mediaType: target.mediaType,
+                });
+                if (processed.finalMediaUrls.length > 0) {
+                  target.mediaUrls = processed.finalMediaUrls;
+                }
+                if (processed.finalThumbnailUrl) {
+                  target.thumbnailUrl = processed.finalThumbnailUrl;
+                }
+              } catch {}
+            }
+          })
+        );
+      }
+    } catch (b2PrepErr: any) {
+      console.warn("[Spy Scanner] Non-fatal B2 media pre-upload notice:", b2PrepErr?.message || b2PrepErr);
+    }
+  }
 
   const totalBatches = Math.max(1, Math.ceil(mappedAds.length / INGEST_CHUNK_SIZE));
   const fallbackPageId = resolvedPageId || (extractedPageIds[0] ?? "0");
   const fallbackPageName = resolvedPageName || fallbackDisplayName || null;
 
-  if (totalBatches === 1) {
+  if (totalBatches === 1 && shouldUseQStashForWorkerIngestion()) {
     const singlePayload: BatchIngestPayload = {
       creativeScanId,
       trackedPageId,
@@ -292,32 +380,17 @@ async function dispatchIngestBatches(params: {
       isFinalBatch: true,
     };
 
-    if (isQStashConfigured()) {
-      console.log(`[Spy Scanner] 🚀 Dispatching batch of ${singlePayload.ads.length} ads to QStash for decoupled ingestion...`);
-      const dispatchRes = await dispatchBatchToQStash(singlePayload);
-      if (dispatchRes.success) {
-        console.log(`[Spy Scanner] ✅ QStash batch message enqueued (Message ID: ${dispatchRes.messageId})`);
-        return;
-      }
-      console.warn(`[Spy Scanner] ⚠️ QStash dispatch error (${dispatchRes.error}); falling back to direct batch handler...`);
+    console.log(`[Spy Scanner] 🚀 Dispatching batch of ${singlePayload.ads.length} ads to QStash for decoupled ingestion...`);
+    const dispatchRes = await dispatchBatchToQStash(singlePayload);
+    if (dispatchRes.success) {
+      console.log(`[Spy Scanner] ✅ QStash batch message enqueued (Message ID: ${dispatchRes.messageId})`);
+      return { dispatchedViaQStash: true };
     }
-
-    console.log(`[Spy Scanner] 🔄 Executing local batch ingestion handler...`);
-    const { handleBatchIngest } = await import("../../app/api/qstash/ingest-scan-batch/route");
-    const localReq = new Request("http://localhost:3000/api/qstash/ingest-scan-batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(singlePayload),
-    });
-    const res = await handleBatchIngest(localReq);
-    if (!res.ok) {
-      throw new Error(`Batch ingestion failed with HTTP ${res.status}`);
-    }
-    return;
+    console.warn(`[Spy Scanner] ⚠️ QStash dispatch error (${dispatchRes.error}); falling back to direct batch handler...`);
   }
 
   console.log(
-    `[Spy Scanner] 📦 Multi-batch ingestion: processing ${mappedAds.length} ads sequentially in ${totalBatches} chunks of ${INGEST_CHUNK_SIZE}...`
+    `[Spy Scanner] 🔄 Direct local ingestion: processing ${mappedAds.length} ad(s) in ${totalBatches} sequential chunk(s) of <= ${INGEST_CHUNK_SIZE}...`
   );
   const { handleBatchIngest } = await import("../../app/api/qstash/ingest-scan-batch/route");
 
@@ -361,7 +434,7 @@ async function dispatchIngestBatches(params: {
           throw err;
         }
         lastErr = err;
-      } catch (err: any) {
+      } catch (err: unknown) {
         lastErr = err instanceof Error ? err : new Error(String(err));
       }
 
@@ -374,6 +447,8 @@ async function dispatchIngestBatches(params: {
       throw lastErr;
     }
   }
+
+  return { dispatchedViaQStash: false };
 }
 
 /**
@@ -799,13 +874,13 @@ export async function scanAdCreatives(
       const threshold = Math.min(expectedCount, MAX_INGEST_CAP) * 0.8;
       finalStatus = capturedCount >= threshold ? "completed" : "partial";
     } else {
-      // When no prior or DOM count was available:
-      // A stall (noProgressCount >= NO_PROGRESS_CAP) on a small collection (< 15) is treated as partial
-      finalStatus = noProgressCount >= NO_PROGRESS_CAP && capturedCount >= 15 ? "completed" : "partial";
+      // When no prior or DOM count was available, treat clean natural scroll completion as complete
+      // so small catalogs (< 15 ads) also reconcile archived ads.
+      finalStatus = noProgressCount >= NO_PROGRESS_CAP && capturedCount > 0 ? "completed" : "partial";
     }
 
     // 5. Decoupled Page-Batch Ingestion (1 atomic QStash message for <=100 ads; sequential chunked ingest for larger crawls)
-    await dispatchIngestBatches({
+    const { dispatchedViaQStash } = await dispatchIngestBatches({
       creativeScanId,
       trackedPageId,
       resolvedPageId,
@@ -852,7 +927,7 @@ export async function scanAdCreatives(
 
     const pageUpdates: any = {
       status: "success",
-      lastCreativeScan: now,
+      ...(dispatchedViaQStash ? {} : { lastCreativeScan: now }),
       lastSuccessAt: now,
       ...(totalTargetAds !== null && totalTargetAds > 0 ? { currentResults: totalTargetAds } : {}),
       ...(shouldUpdateProfilePic ? { profilePicUrl: resolvedProfilePicUrl } : {}),
@@ -1081,6 +1156,7 @@ export async function scanAdCreatives(
       extractedCount: capturedCount,
       newProductsCount: 0,
       extractedPageIds,
+      deferredIngestion: dispatchedViaQStash,
       outcomeDetails: `Successfully extracted and dispatched ${capturedCount} ad creatives (decoupled page-batch ingestion).`,
     };
   } catch (err: any) {
@@ -1150,7 +1226,7 @@ export async function scanAdCreatives(
           }
         }
 
-        await dispatchIngestBatches({
+        const { dispatchedViaQStash: recoveredDeferred } = await dispatchIngestBatches({
           creativeScanId,
           trackedPageId,
           resolvedPageId: recoveredResolvedPageId,
@@ -1169,6 +1245,7 @@ export async function scanAdCreatives(
           extractedCount: recoveredList.length,
           newProductsCount: 0,
           extractedPageIds: recoveredPageIds,
+          deferredIngestion: recoveredDeferred,
           outcomeDetails: `Recovered and ingested ${recoveredList.length} partial ad creatives after interruption: ${err?.message || failureReason}`,
         };
       } catch (recoveryErr: any) {

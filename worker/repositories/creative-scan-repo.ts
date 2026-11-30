@@ -10,20 +10,24 @@ export async function markCreativeJobCompleted(
   queueId: string,
   creativeScanId: string,
   extractedCount: number,
-  status: "completed" | "partial"
+  status: "completed" | "partial",
+  options?: { deferredIngestion?: boolean }
 ) {
   const now = new Date();
+  const isDeferred = Boolean(options?.deferredIngestion);
 
-  await db
-    .update(creativeScans)
-    .set({
-      status,
-      extractedCount,
-      failureReason: null,
-      outcomeDetails: null,
-      finishedAt: now,
-    })
-    .where(eq(creativeScans.id, creativeScanId));
+  if (!isDeferred) {
+    await db
+      .update(creativeScans)
+      .set({
+        status,
+        extractedCount,
+        failureReason: null,
+        outcomeDetails: null,
+        finishedAt: now,
+      })
+      .where(eq(creativeScans.id, creativeScanId));
+  }
 
   if (isUuid(queueId)) {
     await db
@@ -45,23 +49,25 @@ export async function markCreativeJobCompleted(
       .update(trackedPages)
       .set({
         status: "success",
-        lastCreativeScan: now,
+        ...(isDeferred ? {} : { lastCreativeScan: now }),
         lastSuccessAt: now,
         updatedAt: now,
       })
       .where(eq(trackedPages.id, creativeScan.trackedPageId));
 
-    // Update the latest scan_history entry so the creative scan date is immediately paired with the count check
-    const latestScan = await db.query.scanHistory.findFirst({
-      where: eq(scanHistory.trackedPageId, creativeScan.trackedPageId),
-      orderBy: [desc(scanHistory.checkedAt)],
-      columns: { id: true },
-    });
-    if (latestScan) {
-      await db
-        .update(scanHistory)
-        .set({ creativeScannedAt: now })
-        .where(eq(scanHistory.id, latestScan.id));
+    if (!isDeferred) {
+      // Update the latest scan_history entry so the creative scan date is immediately paired with the count check
+      const latestScan = await db.query.scanHistory.findFirst({
+        where: eq(scanHistory.trackedPageId, creativeScan.trackedPageId),
+        orderBy: [desc(scanHistory.checkedAt)],
+        columns: { id: true },
+      });
+      if (latestScan) {
+        await db
+          .update(scanHistory)
+          .set({ creativeScannedAt: now })
+          .where(eq(scanHistory.id, latestScan.id));
+      }
     }
 
     // Invalidate dashboard overview and stats cache so UI clears active scanning indicator immediately
