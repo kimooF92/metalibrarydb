@@ -126,6 +126,79 @@ export interface ScanPageOptions {
   skipZeroVerification?: boolean;
 }
 
+/**
+ * Classifies Meta HTTP responses into rate-limit vs GraphQL/server errors.
+ * Meta routinely returns HTTP 403 on cold unauthenticated `ads/library` document
+ * navigations while still hydrating the page via GraphQL, so document-level
+ * 403s must not be treated as GraphQL/server failures.
+ */
+export function classifyMetaHttpResponse(
+  resUrl: string,
+  status: number
+): { isRateLimit: boolean; isGraphqlOrServerError: boolean } {
+  const isRateLimit = status === 429 && resUrl.includes("facebook.com");
+  const isGraphqlError =
+    resUrl.includes("/api/graphql") && (status === 403 || status >= 500);
+  const isAdLibraryServerError =
+    resUrl.includes("ads/library") && status >= 500;
+
+  return {
+    isRateLimit,
+    isGraphqlOrServerError: isGraphqlError || isAdLibraryServerError,
+  };
+}
+
+async function extractProfilePicFromPage(page: Page): Promise<string | null> {
+  try {
+    return await page.evaluate(() => {
+      // 1. Check DOM img elements for Meta avatar / profile picture patterns
+      const imgs = Array.from(document.querySelectorAll<HTMLImageElement>("img"));
+      for (const img of imgs) {
+        const src = img.getAttribute("src") || img.src || "";
+        if (
+          src.includes("fbcdn.net") &&
+          (src.includes("30808-1") ||
+            src.includes("18169-1") ||
+            src.includes("p148x148") ||
+            src.includes("p100x100") ||
+            src.includes("p50x50") ||
+            src.includes("p60x60") ||
+            src.includes("s148x148"))
+        ) {
+          return src;
+        }
+      }
+
+      // 2. Scan inline JSON script blocks for page profile picture URLs
+      const scripts = Array.from(document.querySelectorAll("script:not([src])"));
+      for (const s of scripts) {
+        const text = s.textContent || "";
+        if (text.includes("profile_picture") || text.includes("page_profile_picture_url")) {
+          const match = text.match(/"(?:page_profile_picture_url|profile_picture_url|pageProfilePictureUrl)":\s*"([^"]+)"/i);
+          if (match && match[1]) {
+            const unescaped = match[1].replace(/\\\//g, "/");
+            if (unescaped.startsWith("http") && unescaped.includes("fbcdn.net")) {
+              return unescaped;
+            }
+          }
+        }
+      }
+
+      // 3. Fallback: check any fbcdn image with dst-jpg
+      for (const img of imgs) {
+        const src = img.getAttribute("src") || img.src || "";
+        if (src.includes("fbcdn.net") && !src.includes("static.xx") && !src.includes("rsrc.php") && src.includes("dst-jpg")) {
+          return src;
+        }
+      }
+
+      return null;
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function navigateAndSettleAdLibrary(
   page: Page,
   url: string,
@@ -188,9 +261,11 @@ export async function scanMetaAdPage(
     try {
       const resUrl: string = typeof res.url === "function" ? res.url() : "";
       const status: number = typeof res.status === "function" ? res.status() : 200;
-      if (status === 429 && resUrl.includes("facebook.com")) {
+      const { isRateLimit, isGraphqlOrServerError } = classifyMetaHttpResponse(resUrl, status);
+      if (isRateLimit) {
         sawRateLimitHttp = true;
-      } else if ((status === 403 || status >= 500) && (resUrl.includes("/api/graphql") || resUrl.includes("ads/library"))) {
+      }
+      if (isGraphqlOrServerError) {
         sawGraphqlError = true;
       }
     } catch {}
@@ -221,6 +296,8 @@ export async function scanMetaAdPage(
     );
 
     let rawOutcome = parseResultCountFromText(bodyText);
+    let extractedProfilePicUrl: string | null = null;
+    let profilePicExtracted = false;
 
     // Zero-result self-verification for previously active brands or GraphQL errors:
     // Meta frequently serves a soft-blocked "0 results" shell to datacenter IPs without HTTP 429 text.
@@ -270,6 +347,10 @@ export async function scanMetaAdPage(
           }
         }
 
+        // Extract avatar before Step C navigates the page away to the canary URL
+        extractedProfilePicUrl = await extractProfilePicFromPage(page);
+        profilePicExtracted = true;
+
         // Step C: If an established brand (>= 10 ads) STILL returns 0, verify this browser/IP against a mega-advertiser canary
         if (rawOutcome.status === "success" && rawOutcome.results === 0 && options.previousCount >= 10) {
           try {
@@ -303,54 +384,10 @@ export async function scanMetaAdPage(
       };
     }
 
-    // Extract Meta profile picture / avatar from Meta Ad Library header or ad cards
-    let extractedProfilePicUrl: string | null = null;
-    try {
-      extractedProfilePicUrl = await page.evaluate(() => {
-        // 1. Check DOM img elements for Meta avatar / profile picture patterns
-        const imgs = Array.from(document.querySelectorAll<HTMLImageElement>("img"));
-        for (const img of imgs) {
-          const src = img.getAttribute("src") || img.src || "";
-          if (
-            src.includes("fbcdn.net") &&
-            (src.includes("30808-1") ||
-              src.includes("18169-1") ||
-              src.includes("p148x148") ||
-              src.includes("p100x100") ||
-              src.includes("p50x50") ||
-              src.includes("p60x60") ||
-              src.includes("s148x148"))
-          ) {
-            return src;
-          }
-        }
-
-        // 2. Scan inline JSON script blocks for page profile picture URLs
-        const scripts = Array.from(document.querySelectorAll("script:not([src])"));
-        for (const s of scripts) {
-          const text = s.textContent || "";
-          if (text.includes("profile_picture") || text.includes("page_profile_picture_url")) {
-            const match = text.match(/"(?:page_profile_picture_url|profile_picture_url|pageProfilePictureUrl)":\s*"([^"]+)"/i);
-            if (match && match[1]) {
-              const unescaped = match[1].replace(/\\\//g, "/");
-              if (unescaped.startsWith("http") && unescaped.includes("fbcdn.net")) {
-                return unescaped;
-              }
-            }
-          }
-        }
-
-        // 3. Fallback: check any fbcdn image with dst-jpg
-        for (const img of imgs) {
-          const src = img.getAttribute("src") || img.src || "";
-          if (src.includes("fbcdn.net") && !src.includes("static.xx") && !src.includes("rsrc.php") && src.includes("dst-jpg")) {
-            return src;
-          }
-        }
-
-        return null;
-      });
-    } catch {}
+    // Extract Meta profile picture / avatar from Meta Ad Library header or ad cards (unless already captured before Step C)
+    if (!profilePicExtracted) {
+      extractedProfilePicUrl = await extractProfilePicFromPage(page);
+    }
 
     if (extractedProfilePicUrl) {
       rawOutcome.profilePicUrl = extractedProfilePicUrl;

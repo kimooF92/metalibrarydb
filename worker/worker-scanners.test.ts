@@ -5,7 +5,7 @@ import {
   parseAdGraphQLNode,
   processAdMedia,
 } from "./spy-scanner";
-import { parseResultCountFromText } from "./scanner";
+import { parseResultCountFromText, classifyMetaHttpResponse } from "./scanner";
 import {
   runDiscoveryScan,
   isMatchingEcommerceCta,
@@ -390,4 +390,41 @@ test("listPendingScanCheckpoints lists active checkpoints oldest-first until cle
     cleanupScanCheckpoint(scanOld);
     cleanupScanCheckpoint(scanNew);
   }
+});
+
+test("classifyMetaHttpResponse ignores initial ads/library 403 while flagging GraphQL 403/5xx and 429", () => {
+  // Cold unauthenticated ads/library document load returns HTTP 403 normally
+  assert.deepEqual(
+    classifyMetaHttpResponse(
+      "https://www.facebook.com/ads/library/?active_status=active&view_all_page_id=453838961156221",
+      403
+    ),
+    { isRateLimit: false, isGraphqlOrServerError: false }
+  );
+
+  // Server 5xx on ads/library is still a real failure
+  assert.deepEqual(
+    classifyMetaHttpResponse("https://www.facebook.com/ads/library/?view_all_page_id=453838961156221", 503),
+    { isRateLimit: false, isGraphqlOrServerError: true }
+  );
+
+  // GraphQL 403 or 5xx is a real failure
+  assert.deepEqual(
+    classifyMetaHttpResponse("https://www.facebook.com/api/graphql/", 403),
+    { isRateLimit: false, isGraphqlOrServerError: true }
+  );
+  assert.deepEqual(
+    classifyMetaHttpResponse("https://www.facebook.com/api/graphql/", 500),
+    { isRateLimit: false, isGraphqlOrServerError: true }
+  );
+
+  // HTTP 429 on facebook.com is always a rate limit
+  assert.deepEqual(
+    classifyMetaHttpResponse("https://www.facebook.com/ads/library/", 429),
+    { isRateLimit: true, isGraphqlOrServerError: false }
+  );
+  assert.deepEqual(
+    classifyMetaHttpResponse("https://www.facebook.com/api/graphql/", 429),
+    { isRateLimit: true, isGraphqlOrServerError: false }
+  );
 });
