@@ -6,6 +6,8 @@ import {
   isFbCdnUrlExpired,
   getFbCdnExpirationDate,
   getAdMediaExpirationStatus,
+  getCanonicalMediaSignature,
+  deduplicateAdsByMedia,
   mergeRefreshedAd,
 } from "./fb-cdn";
 
@@ -108,5 +110,31 @@ describe("fb-cdn utilities", () => {
     assert.deepEqual(merged.mediaUrls, refreshed.mediaUrls);
     assert.equal(merged.duplicationCount, 12);
     assert.equal(merged.winnerScore, 91);
+  });
+
+  it("preserves distinct /api/spy/b2-media?key=... assets in getCanonicalMediaSignature and deduplicateAdsByMedia", () => {
+    const b2A = "/api/spy/b2-media?key=thumbnails%2Faaaa.webp";
+    const b2B = "/api/spy/b2-media?key=thumbnails%2Fbbbb.webp";
+    const b2C = "/api/spy/b2-media?key=thumbnails%2Fcccc.webp";
+    const b2D = "/api/spy/b2-media?key=thumbnails%2Fdddd.webp";
+
+    assert.equal(getCanonicalMediaSignature(b2A), b2A);
+    assert.notEqual(getCanonicalMediaSignature(b2A), getCanonicalMediaSignature(b2B));
+
+    // Ephemeral fbcdn tokens are still stripped
+    assert.equal(
+      getCanonicalMediaSignature("https://scontent.xx.fbcdn.net/v/1.jpg?oh=111&oe=222"),
+      getCanonicalMediaSignature("https://scontent.xx.fbcdn.net/v/1.jpg?oh=333&oe=444")
+    );
+
+    const deduped = deduplicateAdsByMedia([
+      { id: "1", adArchiveId: "101", mediaType: "video", thumbnailUrl: b2A },
+      { id: "2", adArchiveId: "102", mediaType: "video", thumbnailUrl: b2B },
+      { id: "3", adArchiveId: "103", mediaType: "video", thumbnailUrl: b2C },
+      { id: "4", adArchiveId: "104", mediaType: "video", thumbnailUrl: b2D },
+      { id: "4", adArchiveId: "104", mediaType: "video", thumbnailUrl: b2D }, // true duplicate
+    ]);
+
+    assert.equal(deduped.length, 4, "Must keep all 4 distinct B2 ads instead of collapsing on /api/spy/b2-media");
   });
 });

@@ -5,7 +5,7 @@ import NextImage from "next/image";
 import { Ad } from "@/types";
 import { useToast } from "@/components/toast-context";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
-import { isGenuineVideoUrl } from "@/lib/fb-cdn";
+import { isGenuineVideoUrl, deduplicateAdsByMedia } from "@/lib/fb-cdn";
 import { cn } from "@/lib/utils";
 import {
   RotateCw,
@@ -46,32 +46,8 @@ export function ModalAdGallery({
   const [isLinkingAd, setIsLinkingAd] = useState(false);
   const [unlinkingAdId, setUnlinkingAdId] = useState<string | null>(null);
 
-  // Deduplicate linkedAds by id, adArchiveId, and primary media signature
-  const uniqueLinkedAds = useMemo(() => {
-    const seenArchiveIds = new Set<string>();
-    const seenMediaSignatures = new Set<string>();
-    const seenIds = new Set<string>();
-    const result: Ad[] = [];
-
-    for (const ad of linkedAds) {
-      if (!ad || !ad.id) continue;
-      if (seenIds.has(ad.id)) continue;
-
-      const archiveId = ad.adArchiveId?.trim();
-      if (archiveId && seenArchiveIds.has(archiveId)) continue;
-
-      const rawThumb = ad.signedThumbnailUrl || ad.thumbnailUrl || ad.mediaUrls?.[0] || "";
-      const baseThumb = rawThumb.split("?")[0].trim();
-      const sig = baseThumb && baseThumb.length > 10 ? `${ad.mediaType}:${baseThumb}` : null;
-      if (sig && seenMediaSignatures.has(sig)) continue;
-
-      seenIds.add(ad.id);
-      if (archiveId) seenArchiveIds.add(archiveId);
-      if (sig) seenMediaSignatures.add(sig);
-      result.push(ad);
-    }
-    return result;
-  }, [linkedAds]);
+  // Deduplicate linkedAds by id, adArchiveId, and canonical B2-safe media signature
+  const uniqueLinkedAds = useMemo(() => deduplicateAdsByMedia(linkedAds), [linkedAds]);
 
   const activeLinkedAds = uniqueLinkedAds.filter((a: any) => !a.isArchived && a.isActive !== false);
   const inactiveLinkedAds = uniqueLinkedAds.filter((a: any) => a.isArchived || a.isActive === false);

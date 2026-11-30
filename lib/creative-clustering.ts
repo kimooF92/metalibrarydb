@@ -1,4 +1,5 @@
 import { areVisuallyIdentical, getHammingDistance, extractMetaBaseAssetId } from "./media-hasher";
+import { getCanonicalMediaSignature } from "./fb-cdn";
 
 export interface CreativeBrandInfo {
   pageId: string;
@@ -47,12 +48,9 @@ export function getAdCreativeKey(ad: any): string {
   }
 
   if (thumbUrl) {
-    // Strip ephemeral query parameters
-    try {
-      const parsed = new URL(thumbUrl);
-      return `url:${parsed.origin}${parsed.pathname}`;
-    } catch {
-      return `url:${thumbUrl.split("?")[0]}`;
+    const canonical = getCanonicalMediaSignature(thumbUrl);
+    if (canonical) {
+      return `url:${canonical}`;
     }
   }
 

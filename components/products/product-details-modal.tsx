@@ -28,7 +28,7 @@ import { ModalAdGallery } from "./modal/modal-ad-gallery";
 import { ModalEditForm, ModalEditFormHandle } from "./modal/modal-edit-form";
 import { ProductCreativeView } from "./modal/product-creative-modal";
 import { cn } from "@/lib/utils";
-import { getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { getAdMediaExpirationStatus, mergeRefreshedAd, deduplicateAdsByMedia } from "@/lib/fb-cdn";
 import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { requestProductAdVerification, applyVerifiedCountsToProduct } from "@/lib/product-verify-client";
 
@@ -168,30 +168,7 @@ export function ProductDetailsModal({
       if (res.ok) {
         const data = await res.json();
         const rawAds: Ad[] = data.ads || data.items || [];
-        // Deduplicate ads by id, adArchiveId, and normalized media URL
-        const seenArchiveIds = new Set<string>();
-        const seenMediaSigs = new Set<string>();
-        const seenIds = new Set<string>();
-        const uniqueList: Ad[] = [];
-
-        for (const ad of rawAds) {
-          if (!ad || !ad.id) continue;
-          if (seenIds.has(ad.id)) continue;
-          const archiveId = ad.adArchiveId?.trim();
-          if (archiveId && seenArchiveIds.has(archiveId)) continue;
-
-          const rawThumb = ad.signedThumbnailUrl || ad.thumbnailUrl || ad.mediaUrls?.[0] || "";
-          const baseThumb = rawThumb.split("?")[0].trim();
-          const sig = baseThumb && baseThumb.length > 10 ? `${ad.mediaType}:${baseThumb}` : null;
-          if (sig && seenMediaSigs.has(sig)) continue;
-
-          seenIds.add(ad.id);
-          if (archiveId) seenArchiveIds.add(archiveId);
-          if (sig) seenMediaSigs.add(sig);
-          uniqueList.push(ad);
-        }
-
-        setLinkedAds(uniqueList);
+        setLinkedAds(deduplicateAdsByMedia(rawAds));
       }
     } catch (err) {
       console.error("Failed to fetch linked ads:", err);

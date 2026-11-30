@@ -159,6 +159,77 @@ export function getAdMediaExpirationStatus(ad: AdMediaRefreshCheckTarget): {
 }
 
 /**
+ * Normalizes a media URL into a stable deduplication key while preserving
+ * identifying query parameters (such as `/api/spy/b2-media?key=...` or `/api/spy/image-proxy?url=...`)
+ * and stripping ephemeral CDN signing tokens (`oh`, `oe`, `_nc_gid`, etc.).
+ */
+export function getCanonicalMediaSignature(url: string | null | undefined): string | null {
+  if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed, "https://local.invalid");
+    const pathname = parsed.pathname;
+    if (pathname.includes("/api/spy/b2-media")) {
+      const b2Key = parsed.searchParams.get("key");
+      return b2Key ? `${pathname}?key=${encodeURIComponent(b2Key)}` : trimmed;
+    }
+    if (pathname.includes("/api/spy/image-proxy")) {
+      const proxiedUrl = parsed.searchParams.get("url");
+      if (proxiedUrl) {
+        return getCanonicalMediaSignature(proxiedUrl) || trimmed;
+      }
+    }
+    return parsed.origin === "https://local.invalid"
+      ? pathname
+      : `${parsed.origin}${pathname}`;
+  } catch {
+    return trimmed.split("?")[0].trim() || null;
+  }
+}
+
+/**
+ * Deduplicates an ad list by `id`, `adArchiveId`, and canonical media signature
+ * without collapsing distinct `/api/spy/b2-media?key=...` assets.
+ */
+export function deduplicateAdsByMedia<
+  T extends {
+    id?: string | null;
+    adArchiveId?: string | null;
+    mediaType?: string | null;
+    signedThumbnailUrl?: string | null;
+    thumbnailUrl?: string | null;
+    mediaUrls?: string[] | null;
+  }
+>(adsList: T[]): T[] {
+  const seenIds = new Set<string>();
+  const seenArchiveIds = new Set<string>();
+  const seenMediaSignatures = new Set<string>();
+  const uniqueList: T[] = [];
+
+  for (const ad of adsList) {
+    if (!ad || !ad.id) continue;
+    if (seenIds.has(ad.id)) continue;
+
+    const archiveId = ad.adArchiveId?.trim();
+    if (archiveId && seenArchiveIds.has(archiveId)) continue;
+
+    const rawThumb = ad.signedThumbnailUrl || ad.thumbnailUrl || ad.mediaUrls?.[0] || "";
+    const baseThumb = getCanonicalMediaSignature(rawThumb);
+    const sig = baseThumb && baseThumb.length > 10 ? `${ad.mediaType || "unknown"}:${baseThumb}` : null;
+    if (sig && seenMediaSignatures.has(sig)) continue;
+
+    seenIds.add(ad.id);
+    if (archiveId) seenArchiveIds.add(archiveId);
+    if (sig) seenMediaSignatures.add(sig);
+    uniqueList.push(ad);
+  }
+
+  return uniqueList;
+}
+
+/**
  * Merges refreshed ad fields returned by `/api/spy/ads/[id]/refresh` into an existing
  * feed/modal ad object without dropping enriched fields (winnerScore, product, cluster metrics)
  * and keeps `signedThumbnailUrl` synchronized with the refreshed `thumbnailUrl`.
