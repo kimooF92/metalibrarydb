@@ -128,12 +128,12 @@ export function AdRow({ ad, onArchiveToggle, onExcludeBrand, onMediaRefreshed }:
       }
     }
 
-    // Auto-refresh strictly when modal is opened AND media CDN link is expired or errored
-    const { isExpired } = getAdMediaExpirationStatus(latestAd);
+    // Auto-refresh when modal is opened AND media CDN link is expired, missing, or errored
+    const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(latestAd);
 
-    if ((isExpired || imgError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
+    if ((isExpired || isMissingMedia || imgError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
       hasAutoRefreshedRef.current = true;
-      handleRefreshMedia(undefined, { force: imgError });
+      handleRefreshMedia(undefined, { force: imgError || isMissingMedia });
     }
   };
 

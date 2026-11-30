@@ -73,13 +73,18 @@ export function ProductCreativesDrawer({
       const loadedAds: Ad[] = data.ads || data.items || [];
       setAds(loadedAds);
 
-      // Refresh up to 3 expired ads automatically when opening the creative portfolio drawer
+      // Refresh up to 3 expired or missing-media ads automatically when opening the creative portfolio drawer
       const expiredAds = loadedAds
-        .filter((a) => a.id && !autoRefreshedIdsRef.current.has(a.id) && getAdMediaExpirationStatus(a).isExpired)
+        .filter((a) => {
+          if (!a.id || autoRefreshedIdsRef.current.has(a.id)) return false;
+          const status = getAdMediaExpirationStatus(a);
+          return status.isExpired || status.isMissingMedia;
+        })
         .slice(0, 3);
       for (const expiredAd of expiredAds) {
         autoRefreshedIdsRef.current.add(expiredAd.id);
-        void refreshDrawerAd(expiredAd, false);
+        const { isMissingMedia } = getAdMediaExpirationStatus(expiredAd);
+        void refreshDrawerAd(expiredAd, isMissingMedia);
       }
     } catch (err: any) {
       console.error("Failed to load product creatives:", err);

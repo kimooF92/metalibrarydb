@@ -75,6 +75,15 @@ describe("fb-cdn utilities", () => {
     assert.equal(status.isVideoExpired, true);
     assert.equal(status.isImageExpired, false);
     assert.equal(status.isExpired, true);
+    assert.equal(status.isMissingMedia, false);
+
+    const missing = getAdMediaExpirationStatus({
+      mediaUrls: [],
+      thumbnailUrl: null,
+      signedThumbnailUrl: null,
+    });
+    assert.equal(missing.isExpired, false);
+    assert.equal(missing.isMissingMedia, true);
   });
 
   it("merges refreshed ad fields while preserving enriched metadata and updating signedThumbnailUrl", () => {

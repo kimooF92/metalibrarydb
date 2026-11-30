@@ -114,13 +114,13 @@ export function useAdCardState(
       }
     }
 
-    // Auto-refresh strictly when modal is opened AND media CDN link is expired or errored
-    const { isExpired } = getAdMediaExpirationStatus(latestAd);
+    // Auto-refresh when modal is opened AND media CDN link is expired, missing, or errored
+    const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(latestAd);
     const hasRuntimeError = imgError || videoError;
 
-    if ((isExpired || hasRuntimeError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
+    if ((isExpired || isMissingMedia || hasRuntimeError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
       hasAutoRefreshedRef.current = true;
-      handleRefreshMedia(undefined, { force: hasRuntimeError });
+      handleRefreshMedia(undefined, { force: hasRuntimeError || isMissingMedia });
     }
   };
 

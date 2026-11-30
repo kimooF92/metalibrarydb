@@ -168,7 +168,7 @@ function upsertExtractedAd(
 }
 
 /**
- * Traverse JSON object recursively to find ad array nodes
+ * Traverse JSON object recursively to find ad array nodes and direct snapshot nodes.
  */
 function extractAdsFromJSON(
   obj: any,
@@ -190,12 +190,22 @@ function extractAdsFromJSON(
     return;
   }
 
-  // Check specific keys
+  // Pattern B: Direct ad node object (common inside Relay SSR <script> payloads)
+  if (
+    (obj.adArchiveID || obj.ad_archive_id || obj.adArchiveId) &&
+    obj.snapshot &&
+    typeof obj.snapshot === "object"
+  ) {
+    const parsed = parseAdGraphQLNode(obj);
+    if (parsed) upsertExtractedAd(collectedMap, parsed, onNewAd);
+  }
+
+  // Pattern C: Specific container array keys
   if (obj.ad_archive_nodes || obj.results || obj.edges || obj.ads || obj.collated_results) {
     const list = obj.ad_archive_nodes || obj.results || obj.edges || obj.ads || obj.collated_results;
     if (Array.isArray(list)) {
       for (const item of list) {
-        const targetNode = item.node || item;
+        const targetNode = item?.node || item;
         if (targetNode && typeof targetNode === "object" && Array.isArray(targetNode.collated_results)) {
           for (const subItem of targetNode.collated_results) {
             const parsed = parseAdGraphQLNode(subItem);
@@ -215,6 +225,164 @@ function extractAdsFromJSON(
       extractAdsFromJSON(obj[key], collectedMap, onNewAd);
     }
   }
+}
+
+function extractFilterPagesFromJson(
+  o: any,
+  canonicalPageIdsFromFilter: Map<string, string>,
+  queryDomainSegments: string[]
+): void {
+  if (!o || typeof o !== "object") return;
+  if (o.dynamic_filter_options?.pages && Array.isArray(o.dynamic_filter_options.pages)) {
+    const allCandidates: Array<{ pageId: string; displayName: string; count: number }> = [];
+
+    for (const pOpt of o.dynamic_filter_options.pages) {
+      const pageId = String(pOpt.key || pOpt.page_id || "");
+      const displayName = String(pOpt.display_name || pOpt.name || "");
+      const count = typeof pOpt.count === "number" ? pOpt.count : 0;
+      if (pageId && pageId !== "0") {
+        allCandidates.push({ pageId, displayName, count });
+      }
+    }
+
+    let matched = allCandidates;
+    if (queryDomainSegments.length > 0) {
+      const domainBase = queryDomainSegments[0];
+
+      const brandMatches = allCandidates.filter(({ displayName }) => {
+        const norm = displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
+        return (
+          norm.includes(domainBase) ||
+          domainBase.includes(norm) ||
+          (norm.length >= 3 && domainBase.length >= 3 && norm.slice(0, 3) === domainBase.slice(0, 3))
+        );
+      });
+
+      if (brandMatches.length > 0) {
+        brandMatches.sort((a, b) => {
+          const aNorm = a.displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const bNorm = b.displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const aExact = aNorm === domainBase || aNorm.startsWith(domainBase) ? 2 : 1;
+          const bExact = bNorm === domainBase || bNorm.startsWith(domainBase) ? 2 : 1;
+          if (aExact !== bExact) return bExact - aExact;
+          return b.count - a.count;
+        });
+        matched = [brandMatches[0]];
+      }
+    }
+
+    for (const { pageId, displayName } of matched) {
+      canonicalPageIdsFromFilter.set(pageId, displayName || pageId);
+    }
+  }
+  for (const key of Object.keys(o)) {
+    if (typeof o[key] === "object") {
+      extractFilterPagesFromJson(o[key], canonicalPageIdsFromFilter, queryDomainSegments);
+    }
+  }
+}
+
+/**
+ * Parses a raw Meta GraphQL or inline SSR JSON payload string and extracts all
+ * embedded ad nodes and dynamic page filter options.
+ */
+export function parseAdJsonPayloadText(params: {
+  rawText: string;
+  collectedAds: Map<string, ExtractedAdData>;
+  canonicalPageIdsFromFilter?: Map<string, string>;
+  queryDomainSegments?: string[];
+  onNewAd?: (ad: ExtractedAdData) => void;
+}): { parsedAny: boolean; hasSecurityBlock: boolean } {
+  const {
+    rawText,
+    collectedAds,
+    canonicalPageIdsFromFilter,
+    queryDomainSegments = [],
+    onNewAd,
+  } = params;
+
+  const text = rawText.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/i, "").trim();
+  if (!text) return { parsedAny: false, hasSecurityBlock: false };
+
+  let parsedAny = false;
+  let hasSecurityBlock = false;
+
+  const processObj = (jsonObj: any) => {
+    if (!jsonObj || typeof jsonObj !== "object") return;
+    parsedAny = true;
+    if (jsonObj.errors && Array.isArray(jsonObj.errors)) {
+      const hasSecurityErr = jsonObj.errors.some((e: any) =>
+        /captcha|security check|unusual activity/i.test(e.message || "")
+      );
+      if (hasSecurityErr) {
+        hasSecurityBlock = true;
+        return;
+      }
+    }
+    extractAdsFromJSON(jsonObj, collectedAds, onNewAd);
+    if (canonicalPageIdsFromFilter) {
+      extractFilterPagesFromJson(jsonObj, canonicalPageIdsFromFilter, queryDomainSegments);
+    }
+  };
+
+  try {
+    processObj(JSON.parse(text));
+  } catch {
+    const lines = text.split("\n");
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        processObj(JSON.parse(trimmed));
+      } catch {
+        // ignore non-JSON chunk
+      }
+    }
+  }
+
+  return { parsedAny, hasSecurityBlock };
+}
+
+/**
+ * Extracts ads from inline SSR `<script type="application/json">` payloads embedded
+ * in Meta Ad Library HTML (used for the initial ~20-30 ads rendered without XHR pagination).
+ */
+export function extractAdsFromScriptTexts(params: {
+  scriptTexts: string[];
+  collectedAds: Map<string, ExtractedAdData>;
+  canonicalPageIdsFromFilter?: Map<string, string>;
+  queryDomainSegments?: string[];
+  onNewAd?: (ad: ExtractedAdData) => void;
+}): number {
+  const {
+    scriptTexts,
+    collectedAds,
+    canonicalPageIdsFromFilter,
+    queryDomainSegments = [],
+    onNewAd,
+  } = params;
+
+  const beforeSize = collectedAds.size;
+  for (const rawText of scriptTexts) {
+    if (
+      !rawText ||
+      (!rawText.includes("ad_archive_id") &&
+        !rawText.includes("adArchiveID") &&
+        !rawText.includes("ad_archive_nodes") &&
+        !rawText.includes("collated_results") &&
+        !rawText.includes("dynamic_filter_options"))
+    ) {
+      continue;
+    }
+    parseAdJsonPayloadText({
+      rawText,
+      collectedAds,
+      canonicalPageIdsFromFilter,
+      queryDomainSegments,
+      onNewAd,
+    });
+  }
+  return collectedAds.size - beforeSize;
 }
 
 function serializeStartDate(value: Date | string | null | undefined): string | null {
@@ -518,91 +686,54 @@ export async function scanAdCreatives(
 
       if (status !== 200) return;
 
-      let text = await response.text();
-      text = text.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/i, "").trim();
-
-      const parseAndExtract = (jsonObj: any) => {
-        if (jsonObj.errors && Array.isArray(jsonObj.errors)) {
-          const hasSecurityErr = jsonObj.errors.some((e: any) =>
-            /captcha|security check|unusual activity/i.test(e.message || "")
-          );
-          if (hasSecurityErr) {
-            hasCaptchaOrBlock = true;
-            return;
-          }
-        }
-        extractAdsFromJSON(jsonObj, collectedAds, onNewAdCaptured);
-        graphqlResponseReceived = true;
-
-        const extractFilterPages = (o: any) => {
-          if (!o || typeof o !== "object") return;
-          if (o.dynamic_filter_options?.pages && Array.isArray(o.dynamic_filter_options.pages)) {
-            const allCandidates: Array<{ pageId: string; displayName: string; count: number }> = [];
-
-            for (const pOpt of o.dynamic_filter_options.pages) {
-              const pageId = String(pOpt.key || pOpt.page_id || "");
-              const displayName = String(pOpt.display_name || pOpt.name || "");
-              const count = typeof pOpt.count === "number" ? pOpt.count : 0;
-              if (pageId && pageId !== "0") {
-                allCandidates.push({ pageId, displayName, count });
-              }
-            }
-
-            let matched = allCandidates;
-            if (queryDomainSegments.length > 0) {
-              const domainBase = queryDomainSegments[0];
-
-              const brandMatches = allCandidates.filter(({ displayName }) => {
-                const norm = displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
-                return (
-                  norm.includes(domainBase) ||
-                  domainBase.includes(norm) ||
-                  (norm.length >= 3 && domainBase.length >= 3 && norm.slice(0, 3) === domainBase.slice(0, 3))
-                );
-              });
-
-              if (brandMatches.length > 0) {
-                brandMatches.sort((a, b) => {
-                  const aNorm = a.displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
-                  const bNorm = b.displayName.toLowerCase().replace(/[^a-z0-9]/g, "");
-                  const aExact = aNorm === domainBase || aNorm.startsWith(domainBase) ? 2 : 1;
-                  const bExact = bNorm === domainBase || bNorm.startsWith(domainBase) ? 2 : 1;
-                  if (aExact !== bExact) return bExact - aExact;
-                  return b.count - a.count;
-                });
-                matched = [brandMatches[0]];
-              }
-            }
-
-            for (const { pageId, displayName } of matched) {
-              canonicalPageIdsFromFilter.set(pageId, displayName || pageId);
-            }
-          }
-          for (const key of Object.keys(o)) {
-            if (typeof o[key] === "object") extractFilterPages(o[key]);
-          }
-        };
-        extractFilterPages(jsonObj);
-      };
-
-      try {
-        const json = JSON.parse(text);
-        parseAndExtract(json);
-      } catch {
-        const lines = text.split("\n");
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const json = JSON.parse(trimmed);
-            parseAndExtract(json);
-          } catch {
-            // ignore non-JSON chunk
-          }
-        }
-      }
+      const text = await response.text();
+      const { parsedAny, hasSecurityBlock } = parseAdJsonPayloadText({
+        rawText: text,
+        collectedAds,
+        canonicalPageIdsFromFilter,
+        queryDomainSegments,
+        onNewAd: onNewAdCaptured,
+      });
+      if (parsedAny) graphqlResponseReceived = true;
+      if (hasSecurityBlock) hasCaptchaOrBlock = true;
     } catch {
       // response text read error
+    }
+  };
+
+  const extractFromPageScripts = async (): Promise<number> => {
+    try {
+      const scriptTexts = await page.evaluate(() => {
+        const scripts = Array.from(
+          document.querySelectorAll<HTMLScriptElement>(
+            'script[type="application/json"], script[data-sjs], script:not([src])'
+          )
+        );
+        const out: string[] = [];
+        for (const s of scripts) {
+          const content = s.textContent || "";
+          if (
+            content.length > 100 &&
+            (content.includes("ad_archive_id") ||
+              content.includes("adArchiveID") ||
+              content.includes("ad_archive_nodes") ||
+              content.includes("collated_results") ||
+              content.includes("dynamic_filter_options"))
+          ) {
+            out.push(content);
+          }
+        }
+        return out;
+      });
+      return extractAdsFromScriptTexts({
+        scriptTexts,
+        collectedAds,
+        canonicalPageIdsFromFilter,
+        queryDomainSegments,
+        onNewAd: onNewAdCaptured,
+      });
+    } catch {
+      return 0;
     }
   };
 
@@ -669,6 +800,13 @@ export async function scanAdCreatives(
       // non-fatal count read error
     }
 
+    // 1b. Extract initial SSR ads embedded in <script type="application/json"> tags
+    // (Meta renders the first ~20-30 ads in SSR HTML without firing /api/graphql/ pagination XHRs)
+    const ssrInitialCount = await extractFromPageScripts();
+    if (ssrInitialCount > 0) {
+      console.log(`[Spy Scanner] 📦 Extracted ${ssrInitialCount} initial SSR ad(s) from embedded JSON scripts.`);
+    }
+
     // 2. Scroll Loop to trigger GraphQL pagination
     let scrollAttempts = 0;
     let noProgressCount = 0;
@@ -678,7 +816,11 @@ export async function scanAdCreatives(
 
     console.log(`[Spy Scanner] Beginning scroll loop (max ${scrollCap} attempts, ingest cap: ${MAX_INGEST_CAP}, no progress limit: ${NO_PROGRESS_CAP})...`);
 
-    while (scrollAttempts < scrollCap && noProgressCount < NO_PROGRESS_CAP) {
+    while (
+      scrollAttempts < scrollCap &&
+      noProgressCount < NO_PROGRESS_CAP &&
+      !(totalTargetAds !== null && collectedAds.size >= totalTargetAds)
+    ) {
       if (collectedAds.size >= MAX_INGEST_CAP) {
         console.log(`[Spy Scanner] Reached MAX_INGEST_CAP (${collectedAds.size}/${MAX_INGEST_CAP}). Stopping scroll.`);
         break;
@@ -727,6 +869,13 @@ export async function scanAdCreatives(
     const fallbackNumericPageId = (trackedPageRecord?.pageId && trackedPageRecord.pageId !== "0" && !trackedPageRecord.pageId.includes("-"))
       ? trackedPageRecord.pageId
       : "0";
+
+    if (collectedAds.size === 0) {
+      const lateSsrCount = await extractFromPageScripts();
+      if (lateSsrCount > 0) {
+        console.log(`[Spy Scanner] 📦 Recovered ${lateSsrCount} ad(s) from embedded JSON scripts.`);
+      }
+    }
 
     if (collectedAds.size === 0) {
       console.log("[Spy Scanner] No GraphQL ad payloads captured. Attempting DOM element extraction fallback...");

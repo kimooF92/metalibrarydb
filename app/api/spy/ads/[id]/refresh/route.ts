@@ -62,14 +62,18 @@ export async function POST(
     const searchParams = req.nextUrl?.searchParams || new URL(req.url).searchParams;
     const forceRefresh = searchParams.get("force") === "true";
 
-    // 1. Fast skip: If media was refreshed within the last 5 minutes and is not expired, skip Trigger.dev
+    // 1. Fast skip: If media exists, was refreshed within the last 5 minutes, and is not expired, skip Trigger.dev
     const firstVideo = adRecord.mediaUrls?.find(isGenuineVideoUrl);
+    const hasImageMedia = Boolean(
+      adRecord.thumbnailUrl || adRecord.mediaUrls?.some((u) => !isGenuineVideoUrl(u))
+    );
+    const hasMedia = Boolean(firstVideo || hasImageMedia);
     const isVideo = adRecord.mediaType === "video" || Boolean(firstVideo);
     const isThumbExpired = adRecord.thumbnailUrl ? isFbCdnUrlExpired(adRecord.thumbnailUrl) : false;
     const isVidExpired = firstVideo ? isFbCdnUrlExpired(firstVideo) : false;
     const recentRefreshMs = Date.now() - new Date(adRecord.updatedAt || 0).getTime();
 
-    if (!forceRefresh && recentRefreshMs < 5 * 60 * 1000 && !isThumbExpired && (!isVideo || (firstVideo && !isVidExpired))) {
+    if (!forceRefresh && hasMedia && recentRefreshMs < 5 * 60 * 1000 && !isThumbExpired && (!isVideo || (firstVideo && !isVidExpired))) {
       const [obs] = await db
         .select({ isActive: adObservations.isActive })
         .from(adObservations)

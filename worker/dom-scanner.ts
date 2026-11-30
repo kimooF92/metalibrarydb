@@ -103,6 +103,18 @@ export async function extractPageIdsFromPage(page: Page): Promise<ExtractedPageI
   }
 }
 
+const DOM_AVATAR_OR_ICON_REGEX =
+  /\/t39\.30808-1\/|(?:^|[/_?&-])(?:s|p)(?:16x16|24x24|32x32|40x40|48x48|50x50|60x60|64x64|72x72|80x80|96x96|100x100|120x120|148x148|150x150|160x160|200x200)(?=$|[/_&.-])|\/profile\/|\/avatar\/|emoji|rsrc\.php|static\.xx\.fbcdn/i;
+
+/**
+ * Checks whether a DOM image/poster URL points to a small profile avatar or UI icon
+ * rather than an ad creative asset (preserving full-size `_s600x600`/`_p600x600` images).
+ */
+export function isDomAvatarOrIconUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== "string") return true;
+  return DOM_AVATAR_OR_ICON_REGEX.test(url);
+}
+
 /**
  * Deep DOM Scanner: Extracts visible ad cards directly from rendered page DOM elements
  * across all languages (English, French, Arabic, Spanish, German).
@@ -113,6 +125,8 @@ export async function extractAdsFromDOM(page: Page, defaultPageId: string): Prom
       const logs: string[] = [];
       const results: any[] = [];
       const seenArchiveIds = new Set<string>();
+      const avatarUrlRegex =
+        /\/t39\.30808-1\/|(?:^|[/_?&-])(?:s|p)(?:16x16|24x24|32x32|40x40|48x48|50x50|60x60|64x64|72x72|80x80|96x96|100x100|120x120|148x148|150x150|160x160|200x200)(?=$|[/_&.-])|\/profile\/|\/avatar\/|emoji|rsrc\.php|static\.xx\.fbcdn/i;
 
       // Bottom-Up DOM Isolation:
       // First find all candidate elements containing 14-16 digit Meta Library IDs
@@ -194,15 +208,15 @@ export async function extractAdsFromDOM(page: Page, defaultPageId: string): Prom
           let extractedThumbnail: string | null = null;
           let hasVideo = false;
 
-          // Check video tags
+          // Check video tags (still mark hasVideo if <video> is mounted even when binary media is aborted or uses blob:)
           const videoEls = Array.from(targetCard.querySelectorAll<HTMLVideoElement>("video"));
           for (const v of videoEls) {
+            hasVideo = true;
             if (v.src && !v.src.startsWith("blob:") && !extractedMediaUrls.includes(v.src)) {
-              hasVideo = true;
               extractedMediaUrls.push(v.src);
             }
             const poster = v.poster || v.getAttribute("poster");
-            if (poster && !extractedThumbnail && !/_s\d+x\d+|_p\d+x\d+|profile|avatar/i.test(poster)) {
+            if (poster && !extractedThumbnail && !avatarUrlRegex.test(poster)) {
               extractedThumbnail = poster;
             }
           }
@@ -210,18 +224,30 @@ export async function extractAdsFromDOM(page: Page, defaultPageId: string): Prom
           // Check image tags
           const imgEls = Array.from(targetCard.querySelectorAll<HTMLImageElement>("img"));
           for (const img of imgEls) {
-            const src = img.currentSrc || img.src || img.getAttribute("data-src") || img.getAttribute("data-original-src") || img.getAttribute("src") || "";
+            const src =
+              img.currentSrc ||
+              img.src ||
+              img.getAttribute("src") ||
+              img.getAttribute("data-src") ||
+              img.getAttribute("data-original-src") ||
+              "";
             if (!src || src.includes("data:image")) continue;
             if (!src.includes("scontent") && !src.includes("fbcdn") && !src.includes("cdninstagram") && !src.includes("fbsbx")) continue;
 
-            const isLogo = /_s\d+x\d+|_p\d+x\d+|profile|avatar|emoji/i.test(src);
-            if (isLogo) continue;
+            if (avatarUrlRegex.test(src)) continue;
 
             const alt = (img.alt || "").toLowerCase();
             if (alt.includes("profile") || alt.includes("logo") || alt.includes("avatar")) continue;
 
-            const isHeaderImg = !!img.closest('a[href*="facebook.com/"]') && !img.closest('div[class*="creative"]');
-            if (isHeaderImg) continue;
+            // Only skip small profile avatar links pointing to a Facebook Page profile, never l.facebook.com ad destination links
+            const fbLink = img.closest<HTMLAnchorElement>('a[href*="facebook.com/"]');
+            const fbHref = fbLink?.getAttribute("href") || "";
+            const isPageProfileLink =
+              Boolean(fbLink) &&
+              !fbHref.includes("l.facebook.com") &&
+              !fbHref.includes("ads/library") &&
+              !img.closest('div[class*="creative"]');
+            if (isPageProfileLink) continue;
 
             if (!extractedMediaUrls.includes(src)) {
               extractedMediaUrls.push(src);
@@ -238,7 +264,7 @@ export async function extractAdsFromDOM(page: Page, defaultPageId: string): Prom
             const bgMatch = style.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
             if (bgMatch && bgMatch[1]) {
               const bgUrl = bgMatch[1];
-              if ((bgUrl.includes("scontent") || bgUrl.includes("fbcdn")) && !/_s\d+x\d+|_p\d+x\d+|profile|avatar/i.test(bgUrl)) {
+              if ((bgUrl.includes("scontent") || bgUrl.includes("fbcdn")) && !avatarUrlRegex.test(bgUrl)) {
                 if (!extractedMediaUrls.includes(bgUrl)) {
                   extractedMediaUrls.push(bgUrl);
                 }

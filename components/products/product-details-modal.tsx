@@ -140,10 +140,10 @@ export function ProductDetailsModal({
     setActiveLightboxIndex(idx >= 0 ? idx : 0);
     setLightboxAd(ad);
 
-    // Auto-refresh strictly when modal is opened AND media CDN link is expired
-    const { isExpired } = getAdMediaExpirationStatus(ad);
-    if (isExpired && !isRefreshingLightboxAd) {
-      void runLightboxAdRefresh(ad, { force: false, notifyOnFailure: true });
+    // Auto-refresh when modal is opened AND media CDN link is expired or missing
+    const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(ad);
+    if ((isExpired || isMissingMedia) && !isRefreshingLightboxAd) {
+      void runLightboxAdRefresh(ad, { force: isMissingMedia, notifyOnFailure: true });
     }
   };
 
@@ -154,9 +154,9 @@ export function ProductDetailsModal({
       setActiveLightboxIndex(newIndex);
       setLightboxAd(nextAd);
 
-      const { isExpired } = getAdMediaExpirationStatus(nextAd);
-      if (isExpired && !isRefreshingLightboxAd) {
-        void runLightboxAdRefresh(nextAd, { force: false, notifyOnFailure: true });
+      const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(nextAd);
+      if ((isExpired || isMissingMedia) && !isRefreshingLightboxAd) {
+        void runLightboxAdRefresh(nextAd, { force: isMissingMedia, notifyOnFailure: true });
       }
     }
   };

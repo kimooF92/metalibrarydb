@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { deleteByPrefix } from "../../lib/cache-service";
 import {
   consolidateRefreshedMedia,
+  resolveRefreshedMediaType,
   isZeroAdResultText,
   isRateLimitedText,
   isInactiveCardText,
@@ -304,13 +305,21 @@ export async function refreshSingleAdMedia(
       // Extract creative images strictly from targetCard
       const allImgs = Array.from(targetCard.querySelectorAll('img[src*="fbcdn.net"], img[src*="scontent"], img[src*="cdninstagram"]')) as HTMLImageElement[];
       const cardImages: string[] = [];
+      const smallAvatarRegex =
+        /\/t39\.30808-1\/|(?:^|[/_?&-])(?:s|p)(?:16x16|24x24|32x32|40x40|48x48|50x50|60x60|64x64|72x72|80x80|96x96|100x100|120x120|148x148|150x150|160x160|200x200)(?=$|[/_&.-])|\/profile\/|\/avatar\/|emoji|rsrc\.php|static\.xx\.fbcdn/i;
 
       for (const img of allImgs) {
-        const src = img.currentSrc || img.src || "";
+        const src = img.currentSrc || img.src || img.getAttribute("src") || "";
         if (!src || src.includes("rsrc.php") || src.startsWith("data:")) continue;
-        // Filter out profile avatar thumbnails and icons
-        if (/\/t39\.30808-1\/|s148x148|s50x50|s60x60|s100x100|_s\d+x\d+|_p\d+x\d+|\/profile\/|\/avatar\/|emoji/i.test(src)) continue;
-        const isHeaderImg = !!img.closest('a[href*="facebook.com/"]') && !img.closest('div[class*="creative"]');
+        // Filter out profile avatar thumbnails and icons (preserve full-size _s600x600 / _p600x600 creatives)
+        if (smallAvatarRegex.test(src)) continue;
+        const fbLink = img.closest('a[href*="facebook.com/"]');
+        const fbHref = fbLink?.getAttribute("href") || "";
+        const isHeaderImg =
+          Boolean(fbLink) &&
+          !fbHref.includes("l.facebook.com") &&
+          !fbHref.includes("ads/library") &&
+          !img.closest('div[class*="creative"]');
         if (isHeaderImg) continue;
         if (!cardImages.includes(src)) {
           cardImages.push(src);
@@ -325,7 +334,7 @@ export async function refreshSingleAdMedia(
         if (bgMatch && bgMatch[1]) {
           const bgUrl = bgMatch[1];
           if ((bgUrl.includes("scontent") || bgUrl.includes("fbcdn") || bgUrl.includes("cdninstagram")) &&
-              !/\/t39\.30808-1\/|s148x148|s50x50|_s\d+x\d+|_p\d+x\d+|\/profile\/|\/avatar\//i.test(bgUrl)) {
+              !smallAvatarRegex.test(bgUrl)) {
             if (!cardImages.includes(bgUrl)) {
               cardImages.push(bgUrl);
             }
@@ -409,6 +418,13 @@ export async function refreshSingleAdMedia(
       isNotFound: false,
     });
 
+    const resolvedMediaType = resolveRefreshedMediaType({
+      existingMediaType: adRecord.mediaType,
+      discoveredVideoUrl: consolidated.discoveredVideoUrl,
+      hasVideoElement: evaluation.hasVideoElement,
+      updatedMediaUrls: consolidated.updatedMediaUrls,
+    });
+
     const now = new Date();
 
     // 6. Update Database: adObservations and ads table
@@ -423,6 +439,7 @@ export async function refreshSingleAdMedia(
     await db
       .update(ads)
       .set({
+        mediaType: resolvedMediaType,
         mediaUrls: consolidated.updatedMediaUrls,
         thumbnailUrl: consolidated.updatedThumbnailUrl,
         updatedAt: now,

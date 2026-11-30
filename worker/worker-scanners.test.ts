@@ -428,3 +428,100 @@ test("classifyMetaHttpResponse ignores initial ads/library 403 while flagging Gr
     { isRateLimit: true, isGraphqlOrServerError: false }
   );
 });
+
+test("extractAdsFromScriptTexts extracts SSR embedded ad payloads with full media", async () => {
+  const { extractAdsFromScriptTexts } = await import("./scanners/ad-spy-crawler");
+  const ssrScript = JSON.stringify({
+    require: [
+      [
+        "ScheduledServerJS",
+        "handle",
+        null,
+        [
+          {
+            __bbox: {
+              require: [
+                [
+                  "RelayPrefetchedStreamCache",
+                  "next",
+                  [],
+                  [
+                    "ad_library_main",
+                    {
+                      data: {
+                        ad_library_main: {
+                          search_results_connection: {
+                            edges: [
+                              {
+                                node: {
+                                  collated_results: [
+                                    {
+                                      ad_archive_id: "2080303775979743",
+                                      page_id: "131650786687910",
+                                      page_name: "StockGros.tn",
+                                      is_active: true,
+                                      snapshot: {
+                                        page_id: "131650786687910",
+                                        page_name: "StockGros.tn",
+                                        link_url: "https://stockgros.tn/product/krsy-qbl-llty-2-fy-1-maa-hqyb-tkhzyn-mdmj",
+                                        cta_text: "Shop now",
+                                        videos: [
+                                          {
+                                            video_hd_url: "https://video.xx.fbcdn.net/o1/v/t2/sample.mp4",
+                                            video_preview_image_url: "https://scontent.xx.fbcdn.net/v/t39.35426-6/poster.jpg",
+                                          },
+                                        ],
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                ],
+              ],
+            },
+          },
+        ],
+      ],
+    ],
+  });
+
+  const collectedAds = new Map();
+  const count = extractAdsFromScriptTexts({
+    scriptTexts: ["{not json}", ssrScript],
+    collectedAds,
+  });
+
+  assert.equal(count, 1);
+  const ad = collectedAds.get("2080303775979743");
+  assert.ok(ad);
+  assert.equal(ad.mediaType, "video");
+  assert.equal(ad.thumbnailUrl, "https://scontent.xx.fbcdn.net/v/t39.35426-6/poster.jpg");
+  assert.deepEqual(ad.mediaUrls, ["https://video.xx.fbcdn.net/o1/v/t2/sample.mp4"]);
+});
+
+test("isDomAvatarOrIconUrl filters small avatars while preserving _s600x600 and _p600x600 creatives", async () => {
+  const { isDomAvatarOrIconUrl } = await import("./dom-scanner");
+
+  assert.equal(
+    isDomAvatarOrIconUrl("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.35426-6/ad.jpg?stp=dst-jpg_s600x600_tt6"),
+    false
+  );
+  assert.equal(
+    isDomAvatarOrIconUrl("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.35426-6/ad.jpg?stp=dst-jpg_p600x600_tt6"),
+    false
+  );
+  assert.equal(
+    isDomAvatarOrIconUrl("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.30808-1/avatar.jpg"),
+    true
+  );
+  assert.equal(
+    isDomAvatarOrIconUrl("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.30808-6/s60x60/avatar.jpg"),
+    true
+  );
+});

@@ -7,6 +7,7 @@ import {
   isActiveCardText,
   isAdCreativeImage,
   consolidateRefreshedMedia,
+  resolveRefreshedMediaType,
 } from "./ad-media-utils";
 
 describe("ad-media-utils", () => {
@@ -204,6 +205,57 @@ describe("ad-media-utils", () => {
       });
 
       assert.equal(res.discoveredVideoUrl, first, "Should pick first intercepted URL as fallback");
+    });
+
+    it("accepts full-size _s600x600 and _p600x600 creative URLs while rejecting small avatars", () => {
+      assert.equal(
+        isAdCreativeImage("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.35426-6/1234_n.jpg?stp=dst-jpg_s600x600_tt6"),
+        true
+      );
+      assert.equal(
+        isAdCreativeImage("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.35426-6/1234_n.jpg?stp=dst-jpg_p600x600_tt6"),
+        true
+      );
+      assert.equal(
+        isAdCreativeImage("https://scontent.ftun1-2.fna.fbcdn.net/v/t39.30808-1/1234_n.jpg?stp=dst-jpg_p100x100_tt6"),
+        false
+      );
+    });
+
+    it("resolveRefreshedMediaType upgrades unknown mediaType when video or images are found", () => {
+      assert.equal(
+        resolveRefreshedMediaType({
+          existingMediaType: "unknown",
+          discoveredVideoUrl: "https://video.xx.fbcdn.net/v.mp4",
+          updatedMediaUrls: ["https://video.xx.fbcdn.net/v.mp4"],
+        }),
+        "video"
+      );
+      assert.equal(
+        resolveRefreshedMediaType({
+          existingMediaType: "unknown",
+          hasVideoElement: true,
+          updatedMediaUrls: [],
+        }),
+        "video"
+      );
+      assert.equal(
+        resolveRefreshedMediaType({
+          existingMediaType: "unknown",
+          updatedMediaUrls: ["https://scontent.xx.fbcdn.net/a.jpg"],
+        }),
+        "image"
+      );
+      assert.equal(
+        resolveRefreshedMediaType({
+          existingMediaType: "unknown",
+          updatedMediaUrls: [
+            "https://scontent.xx.fbcdn.net/a.jpg",
+            "https://scontent.xx.fbcdn.net/b.jpg",
+          ],
+        }),
+        "carousel"
+      );
     });
   });
 });

@@ -135,6 +135,7 @@ export function getAdMediaExpirationStatus(ad: AdMediaRefreshCheckTarget): {
   isVideoExpired: boolean;
   isImageExpired: boolean;
   isExpired: boolean;
+  isMissingMedia: boolean;
 } {
   const videoUrl = ad.mediaUrls?.find(isGenuineVideoUrl) || null;
   const thumbnailUrl =
@@ -145,6 +146,7 @@ export function getAdMediaExpirationStatus(ad: AdMediaRefreshCheckTarget): {
 
   const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl) : false;
   const isImageExpired = thumbnailUrl ? isFbCdnUrlExpired(thumbnailUrl) : false;
+  const isMissingMedia = !videoUrl && !thumbnailUrl;
 
   return {
     videoUrl,
@@ -152,6 +154,7 @@ export function getAdMediaExpirationStatus(ad: AdMediaRefreshCheckTarget): {
     isVideoExpired,
     isImageExpired,
     isExpired: isVideoExpired || isImageExpired,
+    isMissingMedia,
   };
 }
 

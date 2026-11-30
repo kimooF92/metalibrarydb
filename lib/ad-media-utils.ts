@@ -18,7 +18,7 @@ const ACTIVE_CARD_REGEX =
   /Active|Actif|Activo|Aktiv|نشط|Started running|Lancé le|En cours|Diffusé/i;
 
 const AVATAR_OR_ICON_PATTERN =
-  /\/t39\.30808-1\/|s148x148|s50x50|s60x60|s100x100|s150x150|_s\d+x\d+|_p\d+x\d+|\/profile\/|\/avatar\/|emoji|rsrc\.php/i;
+  /\/t39\.30808-1\/|(?:^|[/_?&-])(?:s|p)(?:16x16|24x24|32x32|40x40|48x48|50x50|60x60|64x64|72x72|80x80|96x96|100x100|120x120|148x148|150x150|160x160|200x200)(?=$|[/_&.-])|\/profile\/|\/avatar\/|emoji|rsrc\.php|static\.xx\.fbcdn/i;
 
 /**
  * Checks whether a text snippet indicates 0 results, expired ad, or not found on Meta Ad Library.
@@ -180,4 +180,30 @@ export function consolidateRefreshedMedia(
     videoRefreshed,
     thumbnailRefreshed,
   };
+}
+
+/**
+ * Resolves the effective mediaType after a single-ad refresh, upgrading `"unknown"`
+ * when a video stream/element or creative images are discovered.
+ */
+export function resolveRefreshedMediaType(params: {
+  existingMediaType?: string | null;
+  discoveredVideoUrl?: string | null;
+  hasVideoElement?: boolean;
+  updatedMediaUrls?: string[];
+}): "image" | "video" | "carousel" | "unknown" {
+  const { existingMediaType, discoveredVideoUrl, hasVideoElement, updatedMediaUrls = [] } = params;
+  if (discoveredVideoUrl || hasVideoElement) {
+    return "video";
+  }
+  if (existingMediaType && existingMediaType !== "unknown") {
+    return existingMediaType as "image" | "video" | "carousel";
+  }
+  if (updatedMediaUrls.length > 1) {
+    return "carousel";
+  }
+  if (updatedMediaUrls.length === 1) {
+    return "image";
+  }
+  return "unknown";
 }
