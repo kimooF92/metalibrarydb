@@ -127,7 +127,15 @@ export function consolidateRefreshedMedia(
   if (videoSrc && videoSrc.startsWith("http") && !videoSrc.startsWith("blob:")) {
     discoveredVideoUrl = videoSrc;
   } else if (hasVideoElement && interceptedVideos && interceptedVideos.length > 0) {
-    discoveredVideoUrl = interceptedVideos[interceptedVideos.length - 1];
+    // Prefer canonical video.xx.fbcdn.net URLs over CDN shard URLs (video-{region}-{n}.xx.fbcdn.net).
+    // The Trigger.dev container is geo-located (e.g. Frankfurt fra3), so Meta may redirect later
+    // requests to a region-specific shard that has a different signed token and expires quickly.
+    // The first intercepted URL is typically the canonical one requested before any shard redirect.
+    const canonicalVideo = interceptedVideos.find(
+      (u) => /^https:\/\/video\.xx\.fbcdn\.net\//i.test(u)
+    );
+    const firstVideo = interceptedVideos[0];
+    discoveredVideoUrl = canonicalVideo ?? firstVideo;
   }
 
   // 3. Filter valid creative images

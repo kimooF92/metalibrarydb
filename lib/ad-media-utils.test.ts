@@ -170,5 +170,40 @@ describe("ad-media-utils", () => {
       assert.deepEqual(res.updatedMediaUrls, ["https://scontent.fbcdn.net/genuine-creative.jpg"]);
       assert.equal(res.updatedThumbnailUrl, "https://scontent.fbcdn.net/genuine-creative.jpg");
     });
+
+    it("prefers canonical video.xx.fbcdn.net URL over CDN region shard URL when multiple intercepted", () => {
+      // Trigger.dev container is in Frankfurt (fra3). Meta serves a canonical URL first,
+      // then CDN shard intercepts arrive last. We must NOT pick the last one.
+      const canonical = "https://video.xx.fbcdn.net/o1/v/t2/f2/m412/AQPyC6fCLg0gc8GKe.mp4";
+      const shard = "https://video-fra3-1.xx.fbcdn.net/o1/v/t2/f2/m412/AQMhvKYVgJXN8hVF.mp4";
+
+      const res = consolidateRefreshedMedia({
+        existingMediaUrls: ["https://scontent.fbcdn.net/old-video.mp4"],
+        existingThumbnailUrl: null,
+        isNotFound: false,
+        hasVideoElement: true,
+        videoSrc: null, // blob: in browser — no direct src
+        interceptedVideos: [canonical, shard], // canonical first, shard last
+      });
+
+      assert.equal(res.discoveredVideoUrl, canonical, "Should pick canonical video.xx.fbcdn.net URL");
+      assert.equal(res.updatedMediaUrls[0], canonical);
+    });
+
+    it("falls back to first intercepted URL when no canonical video.xx.fbcdn.net URL is present", () => {
+      const first = "https://video-fra3-1.xx.fbcdn.net/o1/first.mp4";
+      const second = "https://video-fra3-2.xx.fbcdn.net/o1/second.mp4";
+
+      const res = consolidateRefreshedMedia({
+        existingMediaUrls: [],
+        existingThumbnailUrl: null,
+        isNotFound: false,
+        hasVideoElement: true,
+        videoSrc: null,
+        interceptedVideos: [first, second],
+      });
+
+      assert.equal(res.discoveredVideoUrl, first, "Should pick first intercepted URL as fallback");
+    });
   });
 });
