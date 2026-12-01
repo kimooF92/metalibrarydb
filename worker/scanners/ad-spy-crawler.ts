@@ -8,6 +8,7 @@ import { extractMedia, extractPageInfo } from "../../lib/apify-ingest";
 import { parseResultCountFromText } from "../scanner";
 import { resolveDestinationUrl } from "../../lib/utils";
 import { linkAndAutoScrapeProduct } from "../../lib/product-ingest";
+import { generateUrlSearchVariants } from "../../lib/product-url-matcher";
 import { selectBestProductCandidateUrl } from "../../lib/discovery-product-selector";
 import { processAdMedia } from "./media-pipeline";
 import { ExtractedAdData, SpyScanOutcome } from "./scanner-types";
@@ -465,7 +466,10 @@ export async function dispatchIngestBatches(params: {
   if (isB2Configured() && mappedAds.length > 0) {
     try {
       const archiveIds = mappedAds.map((a) => a.adArchiveId);
-      const existingMediaMap = new Map<string, { thumbnailUrl: string | null; mediaUrls: string[] | null }>();
+      const existingMediaMap = new Map<
+        string,
+        { thumbnailUrl: string | null; mediaUrls: string[] | null; isFavoriteProduct: boolean }
+      >();
 
       for (let i = 0; i < archiveIds.length; i += 200) {
         const chunkIds = archiveIds.slice(i, i + 200);
@@ -474,16 +478,61 @@ export async function dispatchIngestBatches(params: {
             adArchiveId: ads.adArchiveId,
             thumbnailUrl: ads.thumbnailUrl,
             mediaUrls: ads.mediaUrls,
+            isFavoriteProduct: sql<boolean>`COALESCE(${scrapedProducts.isFavorite}, false) OR COALESCE(${scrapedProducts.isFavoriteStaff}, false)`,
           })
           .from(ads)
+          .leftJoin(scrapedProducts, eq(ads.productId, scrapedProducts.id))
           .where(inArray(ads.adArchiveId, chunkIds));
         for (const row of existingRows) {
           existingMediaMap.set(row.adArchiveId, {
             thumbnailUrl: row.thumbnailUrl,
             mediaUrls: row.mediaUrls,
+            isFavoriteProduct: Boolean(row.isFavoriteProduct),
           });
         }
       }
+
+      // Resolve favorite product URLs so newly launched video ads on favorited products also persist to B2
+      const favoriteUrlVariantSet = new Set<string>();
+      const candidateProductVariants = Array.from(
+        new Set(
+          mappedAds.flatMap((a) => {
+            const urls = [a.linkUrl, ...(a.secondaryProductUrls || [])].filter(
+              (u): u is string => Boolean(u && u.trim())
+            );
+            return urls.flatMap((u) => generateUrlSearchVariants(u));
+          })
+        )
+      );
+
+      for (let i = 0; i < candidateProductVariants.length; i += 300) {
+        const urlChunk = candidateProductVariants.slice(i, i + 300);
+        const favRows = await db
+          .select({ url: scrapedProducts.url })
+          .from(scrapedProducts)
+          .where(
+            and(
+              inArray(scrapedProducts.url, urlChunk),
+              or(eq(scrapedProducts.isFavorite, true), eq(scrapedProducts.isFavoriteStaff, true))
+            )
+          );
+        for (const fav of favRows) {
+          if (!fav.url) continue;
+          for (const v of generateUrlSearchVariants(fav.url)) {
+            favoriteUrlVariantSet.add(v.toLowerCase());
+          }
+        }
+      }
+
+      const isFavoriteAdVideoTarget = (a: (typeof mappedAds)[number]): boolean => {
+        if (existingMediaMap.get(a.adArchiveId)?.isFavoriteProduct) return true;
+        const urls = [a.linkUrl, ...(a.secondaryProductUrls || [])].filter(
+          (u): u is string => Boolean(u && u.trim())
+        );
+        return urls.some((u) =>
+          generateUrlSearchVariants(u).some((v) => favoriteUrlVariantSet.has(v.toLowerCase()))
+        );
+      };
 
       const adsNeedingMediaBackup = mappedAds.filter((a) => {
         const existing = existingMediaMap.get(a.adArchiveId);
@@ -497,12 +546,13 @@ export async function dispatchIngestBatches(params: {
           incomingImages.some((u) => !isStrictPermanentMediaUrl(u)) &&
           existingPermImagesCount < incomingImages.length;
 
+        const isFav = isFavoriteAdVideoTarget(a);
         const hasPermanentVideo = existingUrls.some(
           (u) => isStrictPermanentMediaUrl(u) && isVideoLikeUrl(u)
         );
-        const hasVideoToUpload = a.mediaUrls.some(
-          (u) => isVideoLikeUrl(u) && !isStrictPermanentMediaUrl(u)
-        );
+        const hasVideoToUpload =
+          isFav &&
+          a.mediaUrls.some((u) => isVideoLikeUrl(u) && !isStrictPermanentMediaUrl(u));
         const hasThumbToUpload = Boolean(
           a.thumbnailUrl && !isStrictPermanentMediaUrl(a.thumbnailUrl)
         );
@@ -529,6 +579,7 @@ export async function dispatchIngestBatches(params: {
                   mediaUrls: target.mediaUrls,
                   thumbnailUrl: target.thumbnailUrl,
                   mediaType: target.mediaType,
+                  uploadVideosToB2: isFavoriteAdVideoTarget(target),
                 });
                 if (processed.finalMediaUrls.length > 0) {
                   target.mediaUrls = processed.finalMediaUrls;

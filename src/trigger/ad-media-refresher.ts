@@ -1,7 +1,7 @@
 import { chromium, Browser, BrowserContext, Page } from "playwright";
 import { db } from "../../db";
-import { ads, adObservations, trackedPages } from "../../db/schema";
-import { eq } from "drizzle-orm";
+import { ads, adObservations, trackedPages, scrapedProducts } from "../../db/schema";
+import { eq, sql } from "drizzle-orm";
 import { deleteByPrefix, invalidateWorkspaceEntities } from "../../lib/cache-service";
 import { isB2Configured, uploadMediaWithHashing } from "../../lib/b2-storage";
 import { isPermanentMediaUrl, isGenuineVideoUrl } from "../../lib/fb-cdn";
@@ -60,8 +60,10 @@ export async function refreshSingleAdMedia(
       isArchived: ads.isArchived,
       archivedAt: ads.archivedAt,
       lastSeenAt: ads.lastSeenAt,
+      isFavoriteProduct: sql<boolean>`COALESCE(${scrapedProducts.isFavorite}, false) OR COALESCE(${scrapedProducts.isFavoriteStaff}, false)`,
     })
     .from(ads)
+    .leftJoin(scrapedProducts, eq(ads.productId, scrapedProducts.id))
     .where(adId ? eq(ads.id, adId) : eq(ads.adArchiveId, inputArchiveId!))
     .limit(1);
 
@@ -449,6 +451,10 @@ export async function refreshSingleAdMedia(
           finalMediaUrls.map(async (url, idx) => {
             if (!url || isPermanentMediaUrl(url)) return url;
             const isVid = isGenuineVideoUrl(url);
+            // Preserve B2 storage quota: only upload .mp4 videos for favorited products
+            if (isVid && !adRecord.isFavoriteProduct) {
+              return url;
+            }
             try {
               const uploaded = await uploadMediaWithHashing(
                 url,

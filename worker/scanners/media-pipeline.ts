@@ -18,6 +18,7 @@ export async function processAdMedia(adData: {
   mediaUrls: string[];
   thumbnailUrl: string | null;
   mediaType: "image" | "video" | "carousel" | "unknown";
+  uploadVideosToB2?: boolean;
 }): Promise<ProcessedAdMedia> {
   let finalMediaUrls = adData.mediaUrls || [];
   let finalThumbnailUrl = adData.thumbnailUrl;
@@ -65,7 +66,12 @@ export async function processAdMedia(adData: {
               url.includes("fbcdn.net/o1/v/") ||
               (adData.mediaType === "video" && idx === 0));
 
-          // Upload video (up to 30 MB), image assets, and carousel slides to permanent CDN
+          // Save B2 storage & egress: keep non-favorite .mp4 streams on Meta CDN (refreshed on every scan)
+          if (isUrlVid && !adData.uploadVideosToB2) {
+            return url;
+          }
+
+          // Upload favorite videos (up to 30 MB), image assets, and carousel slides to permanent CDN
           try {
             const res = await uploadMediaWithHashing(
               url,
