@@ -5,6 +5,7 @@ import { eq, and, sql } from "drizzle-orm";
 import { validateApiSecret } from "@/lib/api-guard";
 import { getActiveWorkspace } from "@/lib/workspace-server";
 import { getCached, setCached, acquireLockDetailed, forceReleaseLock } from "@/lib/cache-service";
+import { isGenuineVideoUrl } from "@/lib/fb-cdn";
 import { isQStashConfigured } from "@/lib/qstash";
 import { enqueueAdTranscription, executeTranscriptionOnInstaBox } from "@/lib/transcription-pipeline";
 
@@ -126,7 +127,8 @@ export async function POST(
     return NextResponse.json({ error: "Ad creative is not a video or has no media URLs" }, { status: 400 });
   }
 
-  const videoUrl = adRecord.mediaUrls?.[0];
+  const videoUrl =
+    adRecord.mediaUrls?.find(isGenuineVideoUrl) || adRecord.mediaUrls?.[0];
   if (!videoUrl) {
     return NextResponse.json({ error: "Video URL not found on ad record" }, { status: 400 });
   }

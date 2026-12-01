@@ -39,27 +39,45 @@ export function extractMedia(item: any): {
 } {
   const urls: string[] = [];
   let preferredThumbnail: string | null = null;
+  let hasVideoSource = false;
 
   // 1. Check top-level direct fields
   const topMedia = item.media_url || item.image_url || item.display_url || item.imageUrl;
   if (topMedia && typeof topMedia === "string") urls.push(topMedia);
 
   const topVideo = item.video_url || item.video_hd_url || item.video_sd_url || item.videoUrl;
-  if (topVideo && typeof topVideo === "string" && !urls.includes(topVideo)) urls.push(topVideo);
+  if (topVideo && typeof topVideo === "string") {
+    hasVideoSource = true;
+    if (!urls.includes(topVideo)) urls.push(topVideo);
+  }
 
-  // 2. Check snapshot cards array (Carousels and Dynamic Creatives)
+  // 2. Check snapshot cards array (Carousels and Dynamic Creatives / DCO)
   const cards = item.snapshot?.cards || item.cards || item.ad_creative_cards || [];
   if (Array.isArray(cards)) {
     for (const card of cards) {
-      const cardMedia =
-        card.original_image_url ||
-        card.resized_image_url ||
-        card.video_preview_image_url ||
+      const cardVideo =
         card.video_hd_url ||
         card.video_sd_url ||
+        card.watermarked_video_hd_url ||
+        card.watermarked_video_sd_url;
+      const cardPreview = card.video_preview_image_url;
+      const cardImage =
+        card.original_image_url ||
+        card.resized_image_url ||
         card.image_url;
-      if (cardMedia && typeof cardMedia === "string" && !urls.includes(cardMedia)) {
-        urls.push(cardMedia);
+
+      if (cardPreview && typeof cardPreview === "string" && !preferredThumbnail) {
+        preferredThumbnail = cardPreview;
+      }
+
+      if (cardVideo && typeof cardVideo === "string") {
+        hasVideoSource = true;
+        if (!urls.includes(cardVideo)) urls.push(cardVideo);
+      } else {
+        const cardMedia = cardImage || cardPreview;
+        if (cardMedia && typeof cardMedia === "string" && !urls.includes(cardMedia)) {
+          urls.push(cardMedia);
+        }
       }
     }
   }
@@ -81,7 +99,6 @@ export function extractMedia(item: any): {
 
   // 4. Check snapshot videos array
   const videos = item.snapshot?.videos || item.videos || [];
-  let hasVideoSource = Boolean(topVideo);
   if (Array.isArray(videos)) {
     for (const vid of videos) {
       const previewImg = vid.video_preview_image_url || vid.preview_url;

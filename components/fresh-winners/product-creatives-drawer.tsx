@@ -309,7 +309,7 @@ export function ProductCreativesDrawer({
                         onError={() => {
                           if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
                             autoRefreshedIdsRef.current.add(ad.id);
-                            void refreshDrawerAd(ad, true);
+                            void refreshDrawerAd(ad, false);
                           }
                         }}
                       />
@@ -323,7 +323,7 @@ export function ProductCreativesDrawer({
                         onError={() => {
                           if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
                             autoRefreshedIdsRef.current.add(ad.id);
-                            void refreshDrawerAd(ad, true);
+                            void refreshDrawerAd(ad, false);
                           }
                         }}
                       />

@@ -135,6 +135,12 @@ export function buildAdConflictUpdateSet(observedAt: Date) {
     END`,
     mediaUrls: sql`CASE
       WHEN COALESCE(array_length(EXCLUDED.media_urls, 1), 0) = 0 THEN ${ads.mediaUrls}
+      WHEN ${ads.mediaType} IS DISTINCT FROM 'video'
+        AND EXCLUDED.media_type = 'video'
+        AND EXISTS (
+          SELECT 1 FROM unnest(EXCLUDED.media_urls) AS ev
+          WHERE ev ~* ${permanentRegex} AND ev ~* ${videoRegex}
+        ) THEN EXCLUDED.media_urls
       WHEN NOT EXISTS (
         SELECT 1 FROM unnest(COALESCE(${ads.mediaUrls}, ARRAY[]::text[])) AS u
         WHERE u ~* ${permanentRegex}

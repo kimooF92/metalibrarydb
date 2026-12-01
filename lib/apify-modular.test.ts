@@ -73,6 +73,35 @@ test("extractMedia identifies carousels, videos, and images correctly", () => {
   const resVideo = extractMedia(videoItem);
   assert.strictEqual(resVideo.mediaType, "video");
   assert.strictEqual(resVideo.thumbnailUrl, "https://example.com/preview.jpg");
+
+  // DCO multi-card video item where cards contain both video_hd_url and video_preview_image_url
+  const dcoVideoItem = {
+    snapshot: {
+      display_format: "DCO",
+      videos: [],
+      images: [],
+      cards: [
+        {
+          video_hd_url: "https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/card1.mp4",
+          video_sd_url: "https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/card1_sd.mp4",
+          video_preview_image_url: "https://scontent.ftun1-2.fna.fbcdn.net/v/t39/poster.jpg",
+          resized_image_url: null,
+          original_image_url: null,
+        },
+        {
+          video_hd_url: "https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/card1.mp4",
+          video_sd_url: "https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/card1_sd.mp4",
+          video_preview_image_url: "https://scontent.ftun1-2.fna.fbcdn.net/v/t39/poster.jpg",
+          resized_image_url: null,
+          original_image_url: null,
+        },
+      ],
+    },
+  };
+  const resDco = extractMedia(dcoVideoItem);
+  assert.strictEqual(resDco.mediaType, "video");
+  assert.deepStrictEqual(resDco.mediaUrls, ["https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/card1.mp4"]);
+  assert.strictEqual(resDco.thumbnailUrl, "https://scontent.ftun1-2.fna.fbcdn.net/v/t39/poster.jpg");
 });
 
 test("extractAdActiveStatus accurately classifies active vs inactive", () => {
