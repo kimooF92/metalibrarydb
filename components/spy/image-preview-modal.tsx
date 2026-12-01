@@ -49,7 +49,7 @@ export interface ImagePreviewModalProps {
   startDate?: string | null;
   startedRunningOn?: string | null;
   isActive?: boolean;
-  onRefreshMedia?: () => void | Promise<void>;
+  onRefreshMedia?: (e?: any, options?: { force?: boolean }) => void | Promise<void>;
   isRefreshingMedia?: boolean;
 }
 
@@ -133,7 +133,7 @@ export function ImagePreviewModal({
     }
     if (autoRefreshedErrorKeyRef.current === mediaKey) return;
     autoRefreshedErrorKeyRef.current = mediaKey;
-    onRefreshMedia();
+    void onRefreshMedia(undefined, { force: false });
   }, [
     isOpen,
     videoError,
@@ -426,7 +426,7 @@ export function ImagePreviewModal({
                 {onRefreshMedia && (
                   <button
                     type="button"
-                    onClick={onRefreshMedia}
+                    onClick={(e) => onRefreshMedia(e, { force: true })}
                     disabled={isRefreshingMedia}
                     className="ml-auto sm:ml-2 px-2.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold border border-indigo-400/30 flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
                     title="Fetch full video (.mp4) on demand"
@@ -456,7 +456,7 @@ export function ImagePreviewModal({
                 {onRefreshMedia && (
                   <button
                     type="button"
-                    onClick={onRefreshMedia}
+                    onClick={(e) => onRefreshMedia(e, { force: true })}
                     disabled={isRefreshingMedia}
                     className="ml-auto sm:ml-2 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold border border-amber-400/30 flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
                   >
@@ -485,7 +485,7 @@ export function ImagePreviewModal({
                 {onRefreshMedia && (
                   <button
                     type="button"
-                    onClick={onRefreshMedia}
+                    onClick={(e) => onRefreshMedia(e, { force: true })}
                     disabled={isRefreshingMedia}
                     className="ml-auto sm:ml-2 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold border border-amber-400/30 flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
                   >

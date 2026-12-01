@@ -1,8 +1,10 @@
 import { chromium, Browser, BrowserContext, Page } from "playwright";
 import { db } from "../../db";
-import { ads, adObservations } from "../../db/schema";
+import { ads, adObservations, trackedPages } from "../../db/schema";
 import { eq } from "drizzle-orm";
-import { deleteByPrefix } from "../../lib/cache-service";
+import { deleteByPrefix, invalidateWorkspaceEntities } from "../../lib/cache-service";
+import { isB2Configured, uploadMediaWithHashing } from "../../lib/b2-storage";
+import { isPermanentMediaUrl, isGenuineVideoUrl } from "../../lib/fb-cdn";
 import {
   consolidateRefreshedMedia,
   resolveRefreshedMediaType,
@@ -74,12 +76,18 @@ export async function refreshSingleAdMedia(
 
   const adArchiveUrl = `https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=${archiveId}`;
 
-  // 2. Check if media is already permanently preserved on Backblaze B2
-  const b2Endpoint = process.env.B2_ENDPOINT || "backblazeb2.com";
-  const hasB2Video = adRecord.mediaUrls?.some((u) => u.includes(b2Endpoint) || u.includes("b2/"));
-  const hasB2Thumb = adRecord.thumbnailUrl?.includes(b2Endpoint) || adRecord.thumbnailUrl?.includes("b2/");
+  // 2. Check if media is already permanently preserved on Backblaze B2 / permanent CDN
+  const hasPermanentVideo = Boolean(
+    adRecord.mediaUrls?.some((u) => isGenuineVideoUrl(u) && isPermanentMediaUrl(u))
+  );
+  const hasPermanentImageMedia = Boolean(
+    adRecord.mediaUrls?.some((u) => !isGenuineVideoUrl(u) && isPermanentMediaUrl(u))
+  );
+  const hasPermanentThumb = isPermanentMediaUrl(adRecord.thumbnailUrl);
+  const isVideoAd =
+    adRecord.mediaType === "video" || Boolean(adRecord.mediaUrls?.some(isGenuineVideoUrl));
 
-  if (hasB2Video && hasB2Thumb && !force) {
+  if (hasPermanentThumb && (isVideoAd ? hasPermanentVideo : hasPermanentImageMedia) && !force) {
     const [obs] = await db
       .select({ isActive: adObservations.isActive })
       .from(adObservations)
@@ -410,6 +418,7 @@ export async function refreshSingleAdMedia(
     const consolidated = consolidateRefreshedMedia({
       existingMediaUrls: adRecord.mediaUrls,
       existingThumbnailUrl: adRecord.thumbnailUrl,
+      existingMediaType: adRecord.mediaType,
       cardImages: evaluation.cardImages,
       videoSrc: evaluation.videoSrc,
       videoPoster: evaluation.videoPoster,
@@ -418,11 +427,53 @@ export async function refreshSingleAdMedia(
       isNotFound: false,
     });
 
+    // Persist any newly discovered ephemeral fbcdn assets into permanent B2 storage
+    let finalThumbnailUrl = consolidated.updatedThumbnailUrl;
+    let finalMediaUrls = consolidated.updatedMediaUrls;
+    let finalDiscoveredVideoUrl = consolidated.discoveredVideoUrl;
+    let finalDiscoveredThumbUrl = consolidated.discoveredThumbnailUrl;
+
+    if (isB2Configured()) {
+      const MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+      if (finalThumbnailUrl && !isPermanentMediaUrl(finalThumbnailUrl)) {
+        try {
+          const uploaded = await uploadMediaWithHashing(finalThumbnailUrl, "thumbnails", `${archiveId}_thumb`);
+          if (uploaded?.url) {
+            finalThumbnailUrl = uploaded.url;
+            if (finalDiscoveredThumbUrl) finalDiscoveredThumbUrl = uploaded.url;
+          }
+        } catch {}
+      }
+      if (finalMediaUrls.length > 0) {
+        finalMediaUrls = await Promise.all(
+          finalMediaUrls.map(async (url, idx) => {
+            if (!url || isPermanentMediaUrl(url)) return url;
+            const isVid = isGenuineVideoUrl(url);
+            try {
+              const uploaded = await uploadMediaWithHashing(
+                url,
+                isVid ? "videos" : "images",
+                `${archiveId}_${idx}`,
+                isVid ? { maxBytes: MAX_VIDEO_BYTES } : undefined
+              );
+              if (uploaded?.url) {
+                if (isVid && finalDiscoveredVideoUrl === url) {
+                  finalDiscoveredVideoUrl = uploaded.url;
+                }
+                return uploaded.url;
+              }
+            } catch {}
+            return url;
+          })
+        );
+      }
+    }
+
     const resolvedMediaType = resolveRefreshedMediaType({
       existingMediaType: adRecord.mediaType,
-      discoveredVideoUrl: consolidated.discoveredVideoUrl,
+      discoveredVideoUrl: finalDiscoveredVideoUrl,
       hasVideoElement: evaluation.hasVideoElement,
-      updatedMediaUrls: consolidated.updatedMediaUrls,
+      updatedMediaUrls: finalMediaUrls,
     });
 
     const now = new Date();
@@ -440,8 +491,8 @@ export async function refreshSingleAdMedia(
       .update(ads)
       .set({
         mediaType: resolvedMediaType,
-        mediaUrls: consolidated.updatedMediaUrls,
-        thumbnailUrl: consolidated.updatedThumbnailUrl,
+        mediaUrls: finalMediaUrls,
+        thumbnailUrl: finalThumbnailUrl,
         updatedAt: now,
         isArchived: !isAdActive,
         archivedAt: isAdActive ? null : (adRecord.archivedAt || now),
@@ -449,8 +500,27 @@ export async function refreshSingleAdMedia(
       })
       .where(eq(ads.id, adRecord.id));
 
-    // Non-blocking Redis cache invalidation
+    // Non-blocking Redis & generational workspace cache invalidation
     deleteByPrefix("cache:spy_ads:").catch(() => {});
+    if (adRecord.pageId) {
+      db.select({ id: trackedPages.id, workspaceId: trackedPages.workspaceId })
+        .from(trackedPages)
+        .where(eq(trackedPages.pageId, adRecord.pageId))
+        .then((rows) =>
+          Promise.allSettled(
+            rows.flatMap((r) => [
+              invalidateWorkspaceEntities(r.workspaceId, ["spy_ads", "products"]),
+              r.workspaceId
+                ? deleteByPrefix(`cache:brand:${r.workspaceId}:${adRecord.pageId!.toLowerCase()}:`)
+                : Promise.resolve(0),
+              r.workspaceId
+                ? deleteByPrefix(`cache:brand:${r.workspaceId}:${r.id.toLowerCase()}:`)
+                : Promise.resolve(0),
+            ])
+          )
+        )
+        .catch(() => {});
+    }
 
     return {
       success: true,
@@ -458,10 +528,10 @@ export async function refreshSingleAdMedia(
       adArchiveId: archiveId,
       isActive: isAdActive,
       isArchived: !isAdActive,
-      mediaUrls: consolidated.updatedMediaUrls,
-      thumbnailUrl: consolidated.updatedThumbnailUrl,
-      refreshedVideoUrl: consolidated.discoveredVideoUrl,
-      refreshedThumbnailUrl: consolidated.discoveredThumbnailUrl,
+      mediaUrls: finalMediaUrls,
+      thumbnailUrl: finalThumbnailUrl,
+      refreshedVideoUrl: finalDiscoveredVideoUrl,
+      refreshedThumbnailUrl: finalDiscoveredThumbUrl,
       message: isAdActive
         ? "Media refreshed and ad is actively running on Meta."
         : "Media refreshed. Meta confirms ad has ended (inactive).",

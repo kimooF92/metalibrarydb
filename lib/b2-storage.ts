@@ -154,7 +154,8 @@ export interface MediaUploadResult {
 export async function uploadMediaWithHashing(
   sourceUrl: string,
   keyPrefix: "videos" | "thumbnails" | "images",
-  fallbackFilename?: string
+  fallbackFilename?: string,
+  options?: { maxBytes?: number }
 ): Promise<MediaUploadResult> {
   if (!sourceUrl) {
     return { url: null, mediaHash: null, perceptualHash: null, wasReused: false };
@@ -162,6 +163,7 @@ export async function uploadMediaWithHashing(
 
   try {
     const isVideoByHint = isVideoMedia(keyPrefix, sourceUrl);
+    const maxBytes = options?.maxBytes ?? Infinity;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), isVideoByHint ? 45000 : 25000);
 
@@ -188,8 +190,14 @@ export async function uploadMediaWithHashing(
       };
     }
 
+    const declaredLength = Number(res.headers.get("content-length") || 0);
+    if (Number.isFinite(maxBytes) && declaredLength > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      return { url: sourceUrl, mediaHash: null, perceptualHash: null, wasReused: false };
+    }
+
     const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0) {
+    if (arrayBuf.byteLength === 0 || (Number.isFinite(maxBytes) && arrayBuf.byteLength > maxBytes)) {
       return { url: sourceUrl, mediaHash: null, perceptualHash: null, wasReused: false };
     }
 

@@ -75,9 +75,9 @@ export function ProductClusterModal({
     }
   };
 
-  const handleRefreshPreviewAd = async () => {
+  const handleRefreshPreviewAd = async (_e?: any, options?: { force?: boolean }) => {
     if (!previewAd) return;
-    await runPreviewAdRefresh(previewAd, true);
+    await runPreviewAdRefresh(previewAd, options?.force ?? true);
   };
 
   const handleSelectAdForPreview = (item: Ad) => {

@@ -73,7 +73,7 @@ export function mergeMediaUrlsForUpsert(
         merged.push(url);
         seen.add(url);
       }
-    } else if (hasEphemeralImage || !hasPermanentImage) {
+    } else if (isStrictPermanentMediaUrl(url) || hasEphemeralImage || !hasPermanentImage) {
       merged.push(url);
       seen.add(url);
     }
@@ -159,7 +159,8 @@ export function buildAdConflictUpdateSet(observedAt: Date) {
           WHERE e !~* ${videoRegex}
             AND NOT (e = ANY(COALESCE(${ads.mediaUrls}, ARRAY[]::text[])))
             AND (
-              EXISTS (
+              e ~* ${permanentRegex}
+              OR EXISTS (
                 SELECT 1 FROM unnest(COALESCE(${ads.mediaUrls}, ARRAY[]::text[])) AS ei
                 WHERE ei !~* ${permanentRegex} AND ei !~* ${videoRegex}
               )

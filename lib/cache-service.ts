@@ -327,7 +327,7 @@ export async function getEntityCacheVersion(
     const v = await redis.get<number>(versionKey);
     const num = v ? Number(v) : 1;
     ensureMemoryCapacity();
-    memoryCache.set(versionKey, { value: num, expiresAt: now + 30_000 });
+    memoryCache.set(versionKey, { value: num, expiresAt: now + 3_000 });
     return num;
   } catch {
     return 1;
@@ -364,7 +364,7 @@ export async function bumpEntityCacheVersion(
     }
     await redis.expire(versionKey, 7 * 86400).catch(() => { });
     ensureMemoryCapacity();
-    memoryCache.set(versionKey, { value: newV, expiresAt: Date.now() + 30_000 });
+    memoryCache.set(versionKey, { value: newV, expiresAt: Date.now() + 3_000 });
     return newV;
   } catch (err: any) {
     console.warn(`[Upstash Version Warning] bumpEntityCacheVersion("${versionKey}") failed:`, err?.message || err);

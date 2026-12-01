@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { BrandDeepDiveViewProps } from "../types";
 import type { BrandTabId } from "@/components/spy/brand-deep-dive-tabs";
@@ -113,6 +113,10 @@ export function BrandDeepDiveView({
     onProductsRefreshNeeded: () => loadProductsTab(true),
   });
 
+  const handleScanCompleted = useCallback(() => {
+    setFeedRevision((r) => r + 1);
+  }, []);
+
   // Domain Data & Realtime Hook
   const {
     data,
@@ -129,6 +133,7 @@ export function BrandDeepDiveView({
   } = useBrandAnalytics({
     id,
     activeTab,
+    onScanCompleted: handleScanCompleted,
   });
 
   useEffect(() => {

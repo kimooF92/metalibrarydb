@@ -79,6 +79,10 @@ export function normalizeProductUrl(rawUrl: string | null | undefined): string |
       "_psid",
       "_ss",
       "_v",
+      // Variant selection parameters (always map variants to canonical product URL)
+      "variant",
+      "variant_id",
+      "selected_variant",
     ];
 
     const keysToDelete: string[] = [];
@@ -86,6 +90,7 @@ export function normalizeProductUrl(rawUrl: string | null | undefined): string |
       const cleanKey = key.replace(/^[+\s]+/, "").toLowerCase();
       if (
         trackingParams.includes(cleanKey) ||
+        cleanKey.startsWith("attribute_") ||
         key.startsWith("+") ||
         key.includes("\n") ||
         key.includes("\r") ||

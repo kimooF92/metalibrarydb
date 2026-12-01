@@ -487,13 +487,31 @@ export async function dispatchIngestBatches(params: {
 
       const adsNeedingMediaBackup = mappedAds.filter((a) => {
         const existing = existingMediaMap.get(a.adArchiveId);
+        const existingUrls = existing?.mediaUrls || [];
         const thumbPermanent = isStrictPermanentMediaUrl(existing?.thumbnailUrl);
-        const hasPermanentImage = (existing?.mediaUrls || []).some(
+        const existingPermImagesCount = existingUrls.filter(
           (u) => isStrictPermanentMediaUrl(u) && !isVideoLikeUrl(u)
+        ).length;
+        const incomingImages = a.mediaUrls.filter((u) => !isVideoLikeUrl(u));
+        const hasMissingImageBackup =
+          incomingImages.some((u) => !isStrictPermanentMediaUrl(u)) &&
+          existingPermImagesCount < incomingImages.length;
+
+        const hasPermanentVideo = existingUrls.some(
+          (u) => isStrictPermanentMediaUrl(u) && isVideoLikeUrl(u)
         );
-        const hasImageToUpload = a.mediaUrls.some((u) => !isVideoLikeUrl(u) && !isStrictPermanentMediaUrl(u));
-        const hasThumbToUpload = Boolean(a.thumbnailUrl && !isStrictPermanentMediaUrl(a.thumbnailUrl));
-        return (!thumbPermanent && hasThumbToUpload) || (!hasPermanentImage && hasImageToUpload);
+        const hasVideoToUpload = a.mediaUrls.some(
+          (u) => isVideoLikeUrl(u) && !isStrictPermanentMediaUrl(u)
+        );
+        const hasThumbToUpload = Boolean(
+          a.thumbnailUrl && !isStrictPermanentMediaUrl(a.thumbnailUrl)
+        );
+
+        return (
+          (!thumbPermanent && hasThumbToUpload) ||
+          hasMissingImageBackup ||
+          (!hasPermanentVideo && hasVideoToUpload)
+        );
       });
 
       if (adsNeedingMediaBackup.length > 0) {

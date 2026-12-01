@@ -11,9 +11,14 @@ import type { BrandTabId } from "@/components/spy/brand-deep-dive-tabs";
 interface UseBrandAnalyticsOptions {
   id: string;
   activeTab: BrandTabId;
+  onScanCompleted?: () => void;
 }
 
-export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
+export function useBrandAnalytics({
+  id,
+  activeTab,
+  onScanCompleted,
+}: UseBrandAnalyticsOptions) {
   const router = useRouter();
   const { showToast } = useToast();
 
@@ -31,6 +36,7 @@ export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
   const productsRequestIdRef = useRef(0);
   const pendingProductsRef = useRef<ScrapedProduct[] | null>(null);
   const priorAdCountRef = useRef<number | null>(null);
+  const priorCreativeScanRef = useRef<string | null>(null);
 
   const canonicalIdRef = useRef<string | null>(null);
   const primaryRequestIdRef = useRef(0);
@@ -57,9 +63,13 @@ export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
       try {
         const params = new URLSearchParams({ scope: "products" });
         if (requestedSisterPageId) params.set("sisterPageId", requestedSisterPageId);
+        if (force) params.set("_t", Date.now().toString());
         const res = await fetch(
           `/api/spy/brand/${encodeURIComponent(requestedBrandId)}?${params.toString()}`,
-          { signal: controller.signal }
+          {
+            cache: force ? "no-store" : "default",
+            signal: controller.signal,
+          }
         );
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
@@ -243,30 +253,51 @@ export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
               ? updated.currentResults
               : null;
           const newCount = rawResults !== null ? Number(rawResults) : null;
+          const newCreativeScanRaw =
+            updated.last_creative_scan || updated.lastCreativeScan || null;
+          const newCreativeScan = newCreativeScanRaw ? String(newCreativeScanRaw) : null;
 
+          const countChanged =
+            newCount !== null &&
+            priorAdCountRef.current !== null &&
+            priorAdCountRef.current !== newCount;
           if (newCount !== null) {
-            const previousCount = priorAdCountRef.current;
-            if (previousCount !== null && previousCount !== newCount) {
-              // Active ad count changed: invalidate cached products in React state
-              setIsProductsLoaded(false);
-              pendingProductsRef.current = null;
-            }
             priorAdCountRef.current = newCount;
+          }
+
+          const creativeScanChanged =
+            Boolean(newCreativeScan) &&
+            priorCreativeScanRef.current !== null &&
+            priorCreativeScanRef.current !== newCreativeScan;
+          if (newCreativeScan) {
+            priorCreativeScanRef.current = newCreativeScan;
+          }
+
+          if (countChanged || creativeScanChanged) {
+            // Active ad count or creative scan changed: invalidate cached products in React state
+            setIsProductsLoaded(false);
+            pendingProductsRef.current = null;
           }
 
           setData((prev) => {
             if (!prev || !prev.brand) return prev;
-            const previousCount = prev.brand.currentResults;
-            const adCountChanged =
-              newCount !== null && previousCount !== null && previousCount !== newCount;
+            const prevScan = prev.brand.lastCreativeScan
+              ? String(prev.brand.lastCreativeScan)
+              : null;
+            const shouldClearCachedProducts =
+              countChanged ||
+              (Boolean(newCreativeScan) && prevScan !== null && prevScan !== newCreativeScan);
+
             return {
               ...prev,
-              products: adCountChanged ? [] : prev.products,
+              products:
+                shouldClearCachedProducts && activeTab !== "products" ? [] : prev.products,
               brand: {
                 ...prev.brand,
                 status: updated.status ?? prev.brand.status,
                 currentResults: newCount !== null ? newCount : prev.brand.currentResults,
                 lastChecked: updated.last_checked || updated.lastChecked || prev.brand.lastChecked,
+                lastCreativeScan: newCreativeScan || prev.brand.lastCreativeScan,
                 lastSuccessAt:
                   updated.last_success_at || updated.lastSuccessAt || prev.brand.lastSuccessAt,
                 holdStatus: updated.hold_status || updated.holdStatus || prev.brand.holdStatus,
@@ -274,12 +305,21 @@ export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
             };
           });
 
-          if (updated.status === "success" || updated.status === "failed") {
+          if (updated.status === "success" || updated.status === "failed" || creativeScanChanged) {
             fetchBrandData(true);
             if (activeTab === "products") {
               loadProductsTab(true);
             }
-            if (updated.status === "success") {
+            if (creativeScanChanged || updated.status === "success") {
+              onScanCompleted?.();
+            }
+            if (creativeScanChanged) {
+              showToast({
+                title: "Creations & Products Synced",
+                message: "Latest creative scan completed. Catalog and ad media refreshed.",
+                type: "success",
+              });
+            } else if (updated.status === "success") {
               showToast({
                 title: "⚡ Ad Count Updated",
                 message: `Ad Library scan complete: ${newCount ?? 0} active ads found.`,
@@ -294,7 +334,7 @@ export function useBrandAnalytics({ id, activeTab }: UseBrandAnalyticsOptions) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [activeTab, data?.brand?.id, fetchBrandData, loadProductsTab, showToast]);
+  }, [activeTab, data?.brand?.id, fetchBrandData, loadProductsTab, onScanCompleted, showToast]);
 
   useEffect(() => {
     if (canonicalIdRef.current && id === canonicalIdRef.current && data) {

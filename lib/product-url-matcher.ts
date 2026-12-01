@@ -1,9 +1,32 @@
 import { db } from "@/db";
 import { ads, adObservations, scrapedProducts } from "@/db/schema";
-import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { canonicalizeStoreUrl } from "@/lib/discovery-product-selector";
 import { normalizeProductUrl as normalizeUrlParser } from "@/lib/url-parser";
 import { isValidPageId } from "@/lib/utils";
+
+const VARIANT_QUERY_PARAM_REGEX = /[?&](?:variant|variant_id|selected_variant|attribute_[^=]+)=/i;
+
+function isVariantProductUrl(url: string | null | undefined): boolean {
+  return Boolean(url && VARIANT_QUERY_PARAM_REGEX.test(url));
+}
+
+function compareCanonicalProductPriority<T extends { url: string | null; scrapeStatus?: string | null; createdAt?: Date | null }>(
+  a: T,
+  b: T
+): number {
+  const aIsVariant = isVariantProductUrl(a.url) ? 1 : 0;
+  const bIsVariant = isVariantProductUrl(b.url) ? 1 : 0;
+  if (aIsVariant !== bIsVariant) return aIsVariant - bIsVariant;
+
+  const aSuccess = a.scrapeStatus === "success" ? 0 : 1;
+  const bSuccess = b.scrapeStatus === "success" ? 0 : 1;
+  if (aSuccess !== bSuccess) return aSuccess - bSuccess;
+
+  const aTime = a.createdAt ? new Date(a.createdAt).getTime() : Number.MAX_SAFE_INTEGER;
+  const bTime = b.createdAt ? new Date(b.createdAt).getTime() : Number.MAX_SAFE_INTEGER;
+  return aTime - bTime;
+}
 
 /**
  * Normalizes a URL for product matching:
@@ -167,6 +190,7 @@ export async function batchFindProductIdsByUrls(
       .select({
         id: scrapedProducts.id,
         url: scrapedProducts.url,
+        scrapeStatus: scrapedProducts.scrapeStatus,
         createdAt: scrapedProducts.createdAt,
       })
       .from(scrapedProducts)
@@ -176,15 +200,19 @@ export async function batchFindProductIdsByUrls(
           notInArray(scrapedProducts.scrapeStatus, ["deleted", "ignored"])
         )
       )
-      .orderBy(desc(scrapedProducts.createdAt));
+      .orderBy(asc(scrapedProducts.createdAt));
+
+    matched.sort(compareCanonicalProductPriority);
 
     for (const prod of matched) {
       if (!prod.url) continue;
+      const baseNormalized = normalizeProductUrl(prod.url)?.toLowerCase();
+      const effectiveId = (baseNormalized && lookupMap.get(baseNormalized)) || prod.id;
       const variants = generateUrlSearchVariants(prod.url);
       for (const v of variants) {
         const key = v.toLowerCase();
         if (!lookupMap.has(key)) {
-          lookupMap.set(key, prod.id);
+          lookupMap.set(key, effectiveId);
         }
       }
     }
@@ -286,15 +314,19 @@ export async function batchFindProductsByUrls(
           notInArray(scrapedProducts.scrapeStatus, ["deleted", "ignored"])
         )
       )
-      .orderBy(desc(scrapedProducts.createdAt));
+      .orderBy(asc(scrapedProducts.createdAt));
+
+    fetched.sort(compareCanonicalProductPriority);
 
     for (const prod of fetched) {
       if (!prod.url) continue;
+      const baseNormalized = normalizeProductUrl(prod.url)?.toLowerCase();
+      const effectiveProd = (baseNormalized && lookupMap.get(baseNormalized)) || prod;
       const variants = generateUrlSearchVariants(prod.url);
       for (const v of variants) {
         const key = v.toLowerCase();
         if (!lookupMap.has(key)) {
-          lookupMap.set(key, prod);
+          lookupMap.set(key, effectiveProd);
         }
       }
     }
@@ -388,6 +420,51 @@ export async function syncMatchedProductsAndBackfillPageAds(params: {
             .update(ads)
             .set({ productId: prodId, updatedAt: now })
             .where(and(inArray(ads.id, slice), isNull(ads.productId)));
+        }
+        backfilledAdsCount += adIds.length;
+      }
+    }
+
+    // Re-link any page ads currently pointing to a ?variant= duplicate product onto an existing canonical product
+    const variantLinkedAds = await db
+      .select({
+        id: ads.id,
+        linkUrl: ads.linkUrl,
+        productId: ads.productId,
+        productUrl: scrapedProducts.url,
+      })
+      .from(ads)
+      .innerJoin(scrapedProducts, eq(ads.productId, scrapedProducts.id))
+      .where(
+        and(
+          isNotNull(ads.linkUrl),
+          sql`${scrapedProducts.url} ~* '[?&](variant|variant_id|selected_variant|attribute_[^=]+)='`,
+          or(...pageAdFilters)
+        )
+      )
+      .limit(500);
+
+    if (variantLinkedAds.length > 0) {
+      const canonicalLookup = await batchFindProductIdsByUrls(
+        variantLinkedAds.map((a) => a.linkUrl)
+      );
+      const canonicalRelinks = new Map<string, string[]>();
+      for (const ad of variantLinkedAds) {
+        const canonicalId = canonicalLookup.getProductId(ad.linkUrl);
+        if (canonicalId && canonicalId !== ad.productId) {
+          allProductIds.add(canonicalId);
+          const list = canonicalRelinks.get(canonicalId) || [];
+          list.push(ad.id);
+          canonicalRelinks.set(canonicalId, list);
+        }
+      }
+      for (const [canonicalId, adIds] of canonicalRelinks.entries()) {
+        for (let i = 0; i < adIds.length; i += 200) {
+          const slice = adIds.slice(i, i + 200);
+          await db
+            .update(ads)
+            .set({ productId: canonicalId, updatedAt: now })
+            .where(inArray(ads.id, slice));
         }
         backfilledAdsCount += adIds.length;
       }

@@ -103,10 +103,11 @@ export function createMemoryLimiter(maxRequests: number, windowMs: number): Limi
 export const loginRateLimiter = createLimiter(5, "10 m", "rl:auth:login");
 
 /**
- * 2. Public media & image proxy abuse protection (120 requests / 1 minute per IP)
- * Uses high-speed in-memory rate limiting (0 Upstash Redis commands consumed).
+ * 2. Public media & image proxy abuse protection (1,200 requests / 1 minute per IP)
+ * Uses high-speed in-memory rate limiting (0 Upstash Redis commands consumed) while allowing
+ * dense ad/product galleries with ambient canvases and carousel slides to load without 429s.
  */
-export const mediaProxyRateLimiter = createMemoryLimiter(120, 60 * 1000);
+export const mediaProxyRateLimiter = createMemoryLimiter(1200, 60 * 1000);
 
 /**
  * 3. Paid scraping / Firecrawl extraction protection (30 requests / 1 minute per IP/user)

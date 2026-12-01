@@ -66,7 +66,8 @@ export function ProductCreativesDrawer({
     setError(null);
     try {
       const res = await fetch(
-        `/api/spy/ads?productId=${encodeURIComponent(productId)}&limit=50&includeMedia=true`
+        `/api/spy/ads?productId=${encodeURIComponent(productId)}&limit=100&includeMedia=true&_t=${Date.now()}`,
+        { cache: "no-store" }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();

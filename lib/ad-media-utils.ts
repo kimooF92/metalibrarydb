@@ -5,6 +5,8 @@
  * creative asset filtering, and safe media consolidation during refresh routines.
  */
 
+import { isPermanentMediaUrl, isGenuineVideoUrl } from "./fb-cdn";
+
 const ZERO_AD_REGEX =
   /no\s+ads?\s+match|no\s+results?\s+found|no\s+active\s+ads|ad\s+isn['’]?t\s+in\s+the\s+ad\s+library|ad\s+is\s+not\s+in\s+the\s+ad\s+library|aucun\s+résultat|sin\s+resultados|keine\s+ergebnisse|there\s+are\s+no\s+ads|0\s+matching\s+ads|0\s+ads\s+match|aucun\s+résultat\s+ne\s+correspond|ningún\s+anuncio\s+coincide|keine\s+anzeigen\s+stimmen|this\s+ad\s+has\s+expired|ad\s+not\s+found|ce\s+contenu\s+n'est\s+pas\s+disponible|ne\s+figure\s+pas\s+dans\s+la\s+bibliothèque|الإعلان\s+غير\s+موجود|\b0\s+results\b|~\s?0\s+results/i;
 
@@ -68,6 +70,7 @@ export function isAdCreativeImage(url: string | null | undefined): boolean {
 export interface ConsolidateMediaParams {
   existingMediaUrls?: string[] | null;
   existingThumbnailUrl?: string | null;
+  existingMediaType?: string | null;
   cardImages?: string[] | null;
   videoSrc?: string | null;
   videoPoster?: string | null;
@@ -99,6 +102,7 @@ export function consolidateRefreshedMedia(
   const {
     existingMediaUrls,
     existingThumbnailUrl,
+    existingMediaType,
     cardImages,
     videoSrc,
     videoPoster,
@@ -107,7 +111,7 @@ export function consolidateRefreshedMedia(
     isNotFound,
   } = params;
 
-  const originalMediaUrls = existingMediaUrls || [];
+  const originalMediaUrls = (existingMediaUrls || []).filter((u): u is string => Boolean(u && u.trim()));
   const originalThumbnail = existingThumbnailUrl || null;
 
   // 1. If ad is not found / expired on Meta, preserve existing assets 100% untouched
@@ -141,7 +145,14 @@ export function consolidateRefreshedMedia(
   // 3. Filter valid creative images
   const validCardImages = (cardImages || []).filter(isAdCreativeImage);
 
-  // 4. Discover thumbnail
+  const existingVideos = originalMediaUrls.filter(isGenuineVideoUrl);
+  const existingPermanentVideos = existingVideos.filter(isPermanentMediaUrl);
+  const existingPermanentImages = originalMediaUrls.filter(
+    (u) => isPermanentMediaUrl(u) && !isGenuineVideoUrl(u)
+  );
+  const hasExistingPermanentThumb = isPermanentMediaUrl(originalThumbnail);
+
+  // 4. Discover thumbnail (never overwrite an existing permanent B2/Catbox/Supabase thumbnail with ephemeral fbcdn)
   let discoveredThumbnailUrl: string | null = null;
   if (videoPoster && isAdCreativeImage(videoPoster)) {
     discoveredThumbnailUrl = videoPoster;
@@ -149,34 +160,60 @@ export function consolidateRefreshedMedia(
     discoveredThumbnailUrl = validCardImages[0];
   }
 
-  const finalThumbnailUrl = discoveredThumbnailUrl || originalThumbnail;
+  const finalThumbnailUrl =
+    hasExistingPermanentThumb && !isPermanentMediaUrl(discoveredThumbnailUrl)
+      ? originalThumbnail
+      : discoveredThumbnailUrl || originalThumbnail;
 
-  // 5. Build updated mediaUrls
+  // 5. Build updated mediaUrls while protecting permanent storage assets & existing videos
   let updatedMediaUrls: string[];
+  const isVideoContext =
+    existingMediaType === "video" || hasVideoElement || existingVideos.length > 0;
+
   if (discoveredVideoUrl) {
-    updatedMediaUrls = [
-      discoveredVideoUrl,
-      ...originalMediaUrls.filter((u) => u !== discoveredVideoUrl && !u.includes(".mp4")),
-    ];
+    const primaryVideoUrl =
+      existingPermanentVideos.length > 0 && !isPermanentMediaUrl(discoveredVideoUrl)
+        ? existingPermanentVideos[0]
+        : discoveredVideoUrl;
+    const preservedNonVideos = originalMediaUrls.filter(
+      (u) => u !== primaryVideoUrl && !u.includes(".mp4") && !isGenuineVideoUrl(u)
+    );
+    updatedMediaUrls = [primaryVideoUrl, ...preservedNonVideos];
+  } else if (isVideoContext && existingVideos.length > 0) {
+    // CRITICAL: Never wipe out existing .mp4 URLs if Meta failed to mount <video> on the single-ad page
+    updatedMediaUrls = originalMediaUrls;
   } else if (validCardImages.length > 0) {
-    updatedMediaUrls = validCardImages;
+    if (
+      existingPermanentImages.length > 0 &&
+      validCardImages.every((u) => !isPermanentMediaUrl(u))
+    ) {
+      // Preserve permanent B2/Catbox images over ephemeral fbcdn card images
+      updatedMediaUrls = originalMediaUrls;
+    } else {
+      updatedMediaUrls = validCardImages;
+    }
   } else {
     // Preserve existing mediaUrls; NEVER substitute with random page-intercepted images
     updatedMediaUrls = originalMediaUrls;
   }
 
+  const effectiveDiscoveredVideo =
+    discoveredVideoUrl && existingPermanentVideos.length > 0 && !isPermanentMediaUrl(discoveredVideoUrl)
+      ? existingPermanentVideos[0]
+      : discoveredVideoUrl;
+
   const videoRefreshed = Boolean(
-    discoveredVideoUrl && discoveredVideoUrl !== originalMediaUrls[0]
+    effectiveDiscoveredVideo && effectiveDiscoveredVideo !== originalMediaUrls[0]
   );
   const thumbnailRefreshed = Boolean(
-    discoveredThumbnailUrl && discoveredThumbnailUrl !== originalThumbnail
+    finalThumbnailUrl && finalThumbnailUrl !== originalThumbnail
   );
 
   return {
     updatedMediaUrls,
     updatedThumbnailUrl: finalThumbnailUrl,
-    discoveredVideoUrl,
-    discoveredThumbnailUrl,
+    discoveredVideoUrl: effectiveDiscoveredVideo,
+    discoveredThumbnailUrl: finalThumbnailUrl === originalThumbnail ? null : finalThumbnailUrl,
     videoRefreshed,
     thumbnailRefreshed,
   };

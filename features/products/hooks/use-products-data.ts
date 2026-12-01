@@ -304,6 +304,23 @@ export function useProductsData(filters: UseProductsDataParams) {
     }
   }, [fetchProducts, fetchStats]);
 
+  // Revalidate products & stats cleanly when returning to an inactive browser tab (> 30s)
+  const lastVisibleRefreshRef = useRef<number>(Date.now());
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastVisibleRefreshRef.current >= 30_000) {
+        lastVisibleRefreshRef.current = now;
+        fetchProductsRef.current(1, false, true);
+        fetchStatsRef.current(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
   // Load next page function
   const loadNextPage = useCallback(() => {
     if (loading || isFetchingMore || page >= pagination.totalPages) return;

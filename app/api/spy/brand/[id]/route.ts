@@ -336,7 +336,7 @@ export async function GET(
       getEntityCacheVersion(activeWorkspace.id, "spy_ads"),
       getEntityCacheVersion(activeWorkspace.id, "products"),
     ]);
-    const cacheKey = `cache:brand:${activeWorkspace.id}:v${adsVersion}_${productsVersion}:${canonicalBrandId}:${filterSisterPageId || "all"}${modeSuffix}`;
+    const cacheKey = `cache:brand:${activeWorkspace.id}:${canonicalBrandId}:v${adsVersion}_${productsVersion}:${filterSisterPageId || "all"}${modeSuffix}`;
 
     if (!forceRefresh) {
       const cached = await getCached<any>(cacheKey, { l1MaxTtlMs: 15_000 });

@@ -257,5 +257,46 @@ describe("ad-media-utils", () => {
         "carousel"
       );
     });
+
+    it("NEVER overwrites permanent B2 thumbnail or wipes existing .mp4 URLs when Trigger.dev fails to mount video", () => {
+      const b2Thumb = "/api/spy/b2-media?key=thumbnails%2Fabc123.webp";
+      const existingMp4 = "https://video.ftun1-2.fna.fbcdn.net/o1/v/t2/ad.mp4";
+      const fbThumb = "https://scontent-fra3-1.xx.fbcdn.net/v/t39.35426-6/999_n.jpg";
+
+      const res = consolidateRefreshedMedia({
+        existingMediaUrls: [existingMp4],
+        existingThumbnailUrl: b2Thumb,
+        existingMediaType: "video",
+        isNotFound: false,
+        hasVideoElement: false,
+        videoSrc: null,
+        videoPoster: fbThumb,
+        cardImages: [fbThumb],
+        interceptedVideos: [],
+      });
+
+      assert.equal(res.updatedThumbnailUrl, b2Thumb);
+      assert.deepEqual(res.updatedMediaUrls, [existingMp4]);
+      assert.equal(res.thumbnailRefreshed, false);
+    });
+
+    it("NEVER downgrades permanent B2 carousel/image URLs to ephemeral fbcdn URLs", () => {
+      const b2Img1 = "/api/spy/b2-media?key=images%2Fslide1.webp";
+      const b2Img2 = "/api/spy/b2-media?key=images%2Fslide2.webp";
+      const b2Thumb = "/api/spy/b2-media?key=thumbnails%2Fthumb.webp";
+      const fbImg = "https://scontent-fra3-1.xx.fbcdn.net/v/t39.35426-6/123_n.jpg";
+
+      const res = consolidateRefreshedMedia({
+        existingMediaUrls: [b2Img1, b2Img2],
+        existingThumbnailUrl: b2Thumb,
+        existingMediaType: "carousel",
+        isNotFound: false,
+        hasVideoElement: false,
+        cardImages: [fbImg],
+      });
+
+      assert.deepEqual(res.updatedMediaUrls, [b2Img1, b2Img2]);
+      assert.equal(res.updatedThumbnailUrl, b2Thumb);
+    });
   });
 });

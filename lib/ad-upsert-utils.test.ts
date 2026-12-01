@@ -71,6 +71,15 @@ describe("Ad Upsert & Media Merge Utilities", () => {
     assert.deepEqual(mergeMediaUrlsForUpsert([b2Image], []), [b2Image]);
   });
 
+  it("appends permanent or refreshed .mp4 while preserving permanent poster images and merges new permanent carousel slides", () => {
+    const b2Poster = "/api/spy/b2-media?key=images%2Fposter.webp";
+    const b2Video = "/api/spy/b2-media?key=videos%2Fclip.mp4";
+    const b2Slide2 = "/api/spy/b2-media?key=images%2Fslide2.webp";
+
+    assert.deepEqual(mergeMediaUrlsForUpsert([b2Poster], [b2Video]), [b2Poster, b2Video]);
+    assert.deepEqual(mergeMediaUrlsForUpsert([b2Poster], [b2Poster, b2Slide2]), [b2Poster, b2Slide2]);
+  });
+
   it("recognizes localized French/Arabic CTAs and deep product URLs as product auto-scrape candidates", () => {
     assert.equal(isProductAutoScrapeCandidate("https://shop.tn/products/serum", "Commander"), true);
     assert.equal(isProductAutoScrapeCandidate("https://shop.tn/landing-offer", "En savoir plus"), true);
@@ -82,8 +91,8 @@ describe("Ad Upsert & Media Merge Utilities", () => {
     assert.equal(isVideoLikeUrl("https://video.xx.fbcdn.net/o1/v/t2/test.mp4"), true);
   });
 
-  it("generateUrlSearchVariants emits www/non-www and case variants for product matching", () => {
-    const variants = generateUrlSearchVariants("https://www.BrandShop.tn/Products/Item-1/?utm_source=fb");
+  it("generateUrlSearchVariants emits www/non-www, case, and stripped-variant URLs for product matching", () => {
+    const variants = generateUrlSearchVariants("https://www.BrandShop.tn/Products/Item-1/?utm_source=fb&variant=68110430896376");
     assert.ok(variants.includes("https://brandshop.tn/Products/Item-1"));
     assert.ok(variants.includes("https://brandshop.tn/products/item-1"));
     assert.ok(variants.includes("https://www.brandshop.tn/products/item-1"));

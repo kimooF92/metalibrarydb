@@ -56,14 +56,23 @@ export async function processAdMedia(adData: {
           ) {
             return url;
           }
-          const isUrlVid = adData.mediaType === "video" || url.includes(".mp4");
+          const MAX_WORKER_VIDEO_BYTES = 30 * 1024 * 1024;
+          const isImageExtension = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
+          const isUrlVid =
+            !isImageExtension &&
+            (url.includes(".mp4") ||
+              url.includes("/videos/") ||
+              url.includes("fbcdn.net/o1/v/") ||
+              (adData.mediaType === "video" && idx === 0));
 
-          // Skip uploading heavy full MP4 to storage to save 99.8% bandwidth & storage
-          if (isUrlVid) return url;
-
-          // Upload image assets & carousel slides
+          // Upload video (up to 30 MB), image assets, and carousel slides to permanent CDN
           try {
-            const res = await uploadMediaWithHashing(url, "images", `${adData.adArchiveId}_${idx}`);
+            const res = await uploadMediaWithHashing(
+              url,
+              isUrlVid ? "videos" : "images",
+              `${adData.adArchiveId}_${idx}`,
+              isUrlVid ? { maxBytes: MAX_WORKER_VIDEO_BYTES } : undefined
+            );
             if (res && res.url) {
               if (!mediaHash) mediaHash = res.mediaHash;
               if (!perceptualHash) perceptualHash = res.perceptualHash;

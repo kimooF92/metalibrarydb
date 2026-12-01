@@ -45,7 +45,7 @@ export interface ProductCreativeViewProps {
   onClose: () => void;
   product?: ScrapedProduct | null;
   network?: any;
-  onRefreshMedia?: (ad: Ad) => Promise<void>;
+  onRefreshMedia?: (ad: Ad, options?: { force?: boolean }) => Promise<void>;
   isRefreshingMedia?: boolean;
 }
 
@@ -138,7 +138,7 @@ export function ProductCreativeView({
     }
     if (autoRefreshedErrorKeyRef.current === mediaKey) return;
     autoRefreshedErrorKeyRef.current = mediaKey;
-    void onRefreshMedia(ad);
+    void onRefreshMedia(ad, { force: false });
   }, [ad, videoUrl, rawThumbnail, videoError, imgError, isRefreshingMedia, onRefreshMedia]);
 
   const isArchived = Boolean(ad?.isArchived || ad?.isActive === false);
@@ -453,7 +453,7 @@ export function ProductCreativeView({
                   {onRefreshMedia && (
                     <button
                       type="button"
-                      onClick={() => onRefreshMedia(ad)}
+                      onClick={() => onRefreshMedia(ad, { force: true })}
                       disabled={isRefreshingMedia}
                       className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold border border-amber-400/30 flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
                     >

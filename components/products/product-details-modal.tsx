@@ -84,13 +84,22 @@ export function ProductDetailsModal({
   const [activeLightboxAdsList, setActiveLightboxAdsList] = useState<Ad[]>([]);
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number>(0);
   const [isRefreshingLightboxAd, setIsRefreshingLightboxAd] = useState(false);
+  const autoRefreshTimestampsRef = useRef<Map<string, number>>(new Map());
 
   const runLightboxAdRefresh = useCallback(
     async (targetAd: Ad, options?: { force?: boolean; notifyOnFailure?: boolean }) => {
       if (!targetAd?.id) return;
+      const force = Boolean(options?.force);
+      if (!force) {
+        const lastAttempt = autoRefreshTimestampsRef.current.get(targetAd.id) || 0;
+        if (Date.now() - lastAttempt < 60_000) {
+          return;
+        }
+        autoRefreshTimestampsRef.current.set(targetAd.id, Date.now());
+      }
       setIsRefreshingLightboxAd(true);
       try {
-        const data = await requestAdMediaRefresh(targetAd.id, { force: options?.force ?? true });
+        const data = await requestAdMediaRefresh(targetAd.id, { force });
         if (data.success && data.ad) {
           const merged = mergeRefreshedAd(targetAd, data.ad);
           setLightboxAd((prev) => (prev?.id === merged.id ? mergeRefreshedAd(prev, data.ad!) : prev));
@@ -127,10 +136,11 @@ export function ProductDetailsModal({
     [showToast]
   );
 
-  const handleRefreshLightboxAd = async (targetAd?: Ad) => {
+  const handleRefreshLightboxAd = async (targetAd?: Ad, options?: { force?: boolean }) => {
     const adToRefresh = targetAd || lightboxAd;
     if (!adToRefresh || isRefreshingLightboxAd) return;
-    await runLightboxAdRefresh(adToRefresh, { force: true, notifyOnFailure: true });
+    const force = options?.force ?? true;
+    await runLightboxAdRefresh(adToRefresh, { force, notifyOnFailure: force });
   };
 
   const handleOpenAdPreview = (ad: Ad, filteredAds?: Ad[]) => {
@@ -161,10 +171,20 @@ export function ProductDetailsModal({
     }
   };
 
-  const fetchLinkedAds = useCallback(async (productId: string) => {
+  const fetchLinkedAds = useCallback(async (productId: string, forceRefresh = true) => {
     setLoadingAds(true);
     try {
-      const res = await fetch(`/api/spy/ads?productId=${encodeURIComponent(productId)}&limit=50&includeMedia=true`);
+      const qs = new URLSearchParams({
+        productId,
+        limit: "100",
+        includeMedia: "true",
+      });
+      if (forceRefresh) {
+        qs.set("_t", Date.now().toString());
+      }
+      const res = await fetch(`/api/spy/ads?${qs.toString()}`, {
+        cache: forceRefresh ? "no-store" : "default",
+      });
       if (res.ok) {
         const data = await res.json();
         const rawAds: Ad[] = data.ads || data.items || [];
