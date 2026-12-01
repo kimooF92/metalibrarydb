@@ -8,7 +8,7 @@ import { BrandLogo } from "@/components/brand-logo";
 import { AdTranscriptViewer } from "@/components/ad-transcript-viewer";
 import { useToast } from "@/components/toast-context";
 import { cn, getCleanDomain, resolveDestinationUrl } from "@/lib/utils";
-import { isGenuineVideoUrl, isFbCdnUrlExpired } from "@/lib/fb-cdn";
+import { isGenuineVideoUrl, resolveAdMediaDisplayState } from "@/lib/fb-cdn";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
 import {
   X,
@@ -72,6 +72,7 @@ export function ProductCreativeView({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const autoRefreshedErrorKeyRef = useRef<string | null>(null);
+  const wasRefreshingRef = useRef(false);
 
   // Reset transient states on ad switch
   useEffect(() => {
@@ -113,18 +114,39 @@ export function ProductCreativeView({
     ad?.storyboardUrls?.length
   );
   const videoUrl = ad?.mediaUrls?.find(isGenuineVideoUrl) || null;
-  const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl) : false;
-  const activeVideo = videoUrl && !isVideoExpired && !videoError ? videoUrl : null;
-  const rawThumbnail = ad?.signedThumbnailUrl || ad?.thumbnailUrl || ad?.mediaUrls?.[0] || null;
+  const rawThumbnail =
+    ad?.signedThumbnailUrl ||
+    ad?.thumbnailUrl ||
+    ad?.mediaUrls?.find((u) => !isGenuineVideoUrl(u)) ||
+    null;
   const smartThumbnail = rawThumbnail ? getSmartMediaUrl(rawThumbnail) : null;
-  const isImageExpired = !activeVideo && rawThumbnail ? isFbCdnUrlExpired(rawThumbnail) : false;
-  const needsMediaRefresh = isVideoExpired || videoError || isImageExpired || imgError;
+  const {
+    activeVideo,
+    isVideoPlaybackError,
+    isExpiredVideoBanner,
+    isImageLoadError,
+    needsMediaRefresh,
+  } = resolveAdMediaDisplayState({
+    isVideoAd: isVideo,
+    videoUrl,
+    thumbnailOrImageUrl: rawThumbnail,
+    videoError,
+    imgError,
+  });
 
-  // Reset error states when refreshed media URLs arrive
+  // Reset error states when refreshed media URLs arrive or a refresh cycle completes
   useEffect(() => {
     setVideoError(false);
     setImgError(false);
   }, [videoUrl, rawThumbnail]);
+
+  useEffect(() => {
+    if (wasRefreshingRef.current && !isRefreshingMedia) {
+      setVideoError(false);
+      setImgError(false);
+    }
+    wasRefreshingRef.current = isRefreshingMedia;
+  }, [isRefreshingMedia]);
 
   // Auto-refresh once when media fails to load at runtime (e.g. 403 before oe expires)
   useEffect(() => {
@@ -441,13 +463,13 @@ export function ProductCreativeView({
 
             {/* Media Container (Portrait 9:16 or Square) */}
             <div className="relative aspect-[4/5] sm:aspect-square w-full bg-slate-950 flex items-center justify-center overflow-hidden">
-              {/* Expired / Failed Media Notice */}
+              {/* Confirmed Meta CDN Expiration Notice */}
               {needsMediaRefresh && (
                 <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between p-2 rounded-lg bg-amber-950/90 border border-amber-600/40 text-amber-200 text-[11px] backdrop-blur-md">
                   <div className="flex items-center gap-1.5 truncate">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span className="truncate">
-                      {isVideoExpired || videoError ? "Video CDN link expired" : "Media CDN link expired"}
+                      {isExpiredVideoBanner ? "Video CDN link expired" : "Media CDN link expired"}
                     </span>
                   </div>
                   {onRefreshMedia && (
@@ -464,8 +486,46 @@ export function ProductCreativeView({
                 </div>
               )}
 
+              {/* Transient Browser Playback / Load Error Notice (CDN token still valid) */}
+              {!needsMediaRefresh && (isVideoPlaybackError || isImageLoadError) && (
+                <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 text-[11px] backdrop-blur-md">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <AlertTriangle className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span className="truncate">
+                      {isVideoPlaybackError
+                        ? "Video playback interrupted • Showing snapshot"
+                        : "Media failed to load"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoError(false);
+                        setImgError(false);
+                      }}
+                      className="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-bold border border-indigo-400/30 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCw className="w-3 h-3" />
+                      <span>Retry</span>
+                    </button>
+                    {onRefreshMedia && (
+                      <button
+                        type="button"
+                        onClick={() => onRefreshMedia(ad, { force: true })}
+                        disabled={isRefreshingMedia}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-600/50 cursor-pointer disabled:opacity-50"
+                      >
+                        {isRefreshingMedia ? "Refreshing..." : "Refresh"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {activeVideo ? (
                 <video
+                  key={activeVideo}
                   ref={videoRef}
                   src={activeVideo}
                   poster={smartThumbnail || undefined}

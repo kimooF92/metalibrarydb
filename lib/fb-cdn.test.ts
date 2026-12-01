@@ -9,6 +9,7 @@ import {
   getCanonicalMediaSignature,
   deduplicateAdsByMedia,
   mergeRefreshedAd,
+  resolveAdMediaDisplayState,
 } from "./fb-cdn";
 
 describe("fb-cdn utilities", () => {
@@ -136,5 +137,78 @@ describe("fb-cdn utilities", () => {
     ]);
 
     assert.equal(deduped.length, 4, "Must keep all 4 distinct B2 ads instead of collapsing on /api/spy/b2-media");
+  });
+
+  it("plays valid Meta CDN video directly and never shows expired banner on transient playback error", () => {
+    const nowMs = Date.UTC(2026, 11, 1, 17, 0, 0); // 2026-12-01T17:00:00Z
+    const validMetaVideo = "https://video.fnbe1-2.fna.fbcdn.net/o1/v/t2/f2/m366/sample.mp4?oe=6B14C018"; // 2026-12-06
+    const b2Thumb = "/api/spy/b2-media?key=thumbnails%2Fabc.webp";
+
+    const normalState = resolveAdMediaDisplayState({
+      isVideoAd: true,
+      videoUrl: validMetaVideo,
+      thumbnailOrImageUrl: b2Thumb,
+      nowMs,
+    });
+    assert.equal(normalState.activeVideo, validMetaVideo);
+    assert.equal(normalState.isVideoExpired, false);
+    assert.equal(normalState.isExpiredVideoBanner, false);
+    assert.equal(normalState.isVideoPlaybackError, false);
+    assert.equal(normalState.needsMediaRefresh, false);
+
+    // Transient browser <video> error on a valid Meta CDN URL must NOT claim CDN expired
+    const playbackErrState = resolveAdMediaDisplayState({
+      isVideoAd: true,
+      videoUrl: validMetaVideo,
+      thumbnailOrImageUrl: b2Thumb,
+      videoError: true,
+      nowMs,
+    });
+    assert.equal(playbackErrState.activeVideo, null);
+    assert.equal(playbackErrState.isVideoExpired, false);
+    assert.equal(playbackErrState.isExpiredVideoBanner, false);
+    assert.equal(playbackErrState.isVideoPlaybackError, true);
+    assert.equal(playbackErrState.needsMediaRefresh, false);
+  });
+
+  it("shows expired banner only when Meta CDN oe timestamp is genuinely expired", () => {
+    const nowMs = Date.UTC(2026, 11, 1, 17, 0, 0);
+    const expiredMetaVideo = "https://video.xx.fbcdn.net/o1/v/t2/ad.mp4?oe=65920780"; // 2024-01-01
+    const expiredMetaImage = "https://scontent.xx.fbcdn.net/v/t39/ad.jpg?oe=65920780";
+    const b2Thumb = "/api/spy/b2-media?key=thumbnails%2Fabc.webp";
+
+    const expiredVidState = resolveAdMediaDisplayState({
+      isVideoAd: true,
+      videoUrl: expiredMetaVideo,
+      thumbnailOrImageUrl: b2Thumb,
+      nowMs,
+    });
+    assert.equal(expiredVidState.activeVideo, null);
+    assert.equal(expiredVidState.isVideoExpired, true);
+    assert.equal(expiredVidState.isExpiredVideoBanner, true);
+    assert.equal(expiredVidState.needsMediaRefresh, true);
+
+    const expiredImgState = resolveAdMediaDisplayState({
+      isVideoAd: false,
+      videoUrl: null,
+      thumbnailOrImageUrl: expiredMetaImage,
+      nowMs,
+    });
+    assert.equal(expiredImgState.isImageExpired, true);
+    assert.equal(expiredImgState.isExpiredImageBanner, true);
+    assert.equal(expiredImgState.needsMediaRefresh, true);
+
+    // Permanent B2 image load error never claims Meta CDN expired
+    const b2ErrState = resolveAdMediaDisplayState({
+      isVideoAd: false,
+      videoUrl: null,
+      thumbnailOrImageUrl: b2Thumb,
+      imgError: true,
+      nowMs,
+    });
+    assert.equal(b2ErrState.isImageExpired, false);
+    assert.equal(b2ErrState.isExpiredImageBanner, false);
+    assert.equal(b2ErrState.isImageLoadError, true);
+    assert.equal(b2ErrState.needsMediaRefresh, false);
   });
 });

@@ -70,7 +70,11 @@ export function isGenuineVideoUrl(url: string | null | undefined): boolean {
  * - `true` if the URL is confirmed to be expired
  * - `false` if the URL is still valid, is permanent storage, or does not carry an `oe` param
  */
-export function isFbCdnUrlExpired(url: string | null | undefined, bufferMs = 30_000): boolean {
+export function isFbCdnUrlExpired(
+  url: string | null | undefined,
+  bufferMs = 30_000,
+  nowMs = Date.now()
+): boolean {
   if (!url || typeof url !== "string") return true;
 
   // Permanent storage URLs never expire under FB rules
@@ -97,7 +101,7 @@ export function isFbCdnUrlExpired(url: string | null | undefined, bufferMs = 30_
     }
 
     const expiryMs = expirySec * 1000;
-    return Date.now() >= (expiryMs - bufferMs);
+    return nowMs >= (expiryMs - bufferMs);
   } catch {
     return false;
   }
@@ -243,5 +247,66 @@ export function mergeRefreshedAd<
     ...prevAd,
     ...refreshedAd,
     signedThumbnailUrl: nextThumbnailUrl ?? prevAd.signedThumbnailUrl ?? null,
+  };
+}
+
+export interface AdMediaDisplayStateParams {
+  isVideoAd: boolean;
+  videoUrl: string | null | undefined;
+  thumbnailOrImageUrl: string | null | undefined;
+  videoError?: boolean;
+  imgError?: boolean;
+  nowMs?: number;
+}
+
+export interface AdMediaDisplayState {
+  activeVideo: string | null;
+  isVideoExpired: boolean;
+  isVideoPlaybackError: boolean;
+  isExpiredVideoBanner: boolean;
+  isImageExpired: boolean;
+  isImageLoadError: boolean;
+  isExpiredImageBanner: boolean;
+  needsMediaRefresh: boolean;
+}
+
+/**
+ * Resolves ad creative display state while strictly separating confirmed Meta CDN
+ * token expiration (`oe` timestamp in the past) from transient browser playback/load errors.
+ */
+export function resolveAdMediaDisplayState(
+  params: AdMediaDisplayStateParams
+): AdMediaDisplayState {
+  const {
+    isVideoAd,
+    videoUrl,
+    thumbnailOrImageUrl,
+    videoError = false,
+    imgError = false,
+    nowMs = Date.now(),
+  } = params;
+
+  const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl, 30_000, nowMs) : false;
+  const activeVideo = videoUrl && !isVideoExpired && !videoError ? videoUrl : null;
+  const isExpiredVideoBanner = isVideoAd && Boolean(videoUrl) && isVideoExpired;
+  const isVideoPlaybackError = isVideoAd && Boolean(videoUrl) && !isVideoExpired && Boolean(videoError);
+
+  const isImageExpired =
+    !activeVideo && thumbnailOrImageUrl
+      ? isFbCdnUrlExpired(thumbnailOrImageUrl, 30_000, nowMs)
+      : false;
+  const isExpiredImageBanner = !activeVideo && Boolean(thumbnailOrImageUrl) && isImageExpired;
+  const isImageLoadError =
+    !activeVideo && Boolean(thumbnailOrImageUrl) && !isImageExpired && Boolean(imgError);
+
+  return {
+    activeVideo,
+    isVideoExpired,
+    isVideoPlaybackError,
+    isExpiredVideoBanner,
+    isImageExpired,
+    isImageLoadError,
+    isExpiredImageBanner,
+    needsMediaRefresh: isExpiredVideoBanner || isExpiredImageBanner,
   };
 }

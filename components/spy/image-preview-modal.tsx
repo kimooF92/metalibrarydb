@@ -24,7 +24,7 @@ import {
   Mic,
 } from "lucide-react";
 import { cn, getCleanDomain, resolveDestinationUrl, isRtlText } from "@/lib/utils";
-import { isFbCdnUrlExpired } from "@/lib/fb-cdn";
+import { resolveAdMediaDisplayState } from "@/lib/fb-cdn";
 import { getProxiedImageUrl, getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { BrandLogo } from "@/components/brand-logo";
 import { AdTranscriptViewer } from "@/components/ad-transcript-viewer";
@@ -86,14 +86,27 @@ export function ImagePreviewModal({
   const [copiedText, setCopiedText] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const autoRefreshedErrorKeyRef = useRef<string | null>(null);
+  const wasRefreshingRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl) : false;
-  const activeVideo = videoUrl && !isVideoExpired && !videoError ? videoUrl : null;
-  const isExpiredVideo = isVideoAd && Boolean(videoUrl) && (isVideoExpired || videoError);
+  const currentOrFallbackImage = imageUrls[currentIndex] || imageUrls[0] || fallbackThumbnail || null;
+  const {
+    activeVideo,
+    isVideoPlaybackError,
+    isExpiredVideoBanner,
+    isImageLoadError,
+    isExpiredImageBanner,
+  } = resolveAdMediaDisplayState({
+    isVideoAd,
+    videoUrl,
+    thumbnailOrImageUrl: currentOrFallbackImage,
+    videoError,
+    imgError,
+  });
+  const isExpiredVideo = isExpiredVideoBanner;
   const isVideoSnapshotOnly = isVideoAd && !videoUrl;
 
   const canTranscribe = Boolean(adId && (isVideoAd || activeVideo || videoUrl));
@@ -115,6 +128,14 @@ export function ImagePreviewModal({
     setVideoError(false);
     setImgError(false);
   }, [videoUrl, imageUrls, fallbackThumbnail, isOpen]);
+
+  useEffect(() => {
+    if (wasRefreshingRef.current && !isRefreshingMedia) {
+      setVideoError(false);
+      setImgError(false);
+    }
+    wasRefreshingRef.current = isRefreshingMedia;
+  }, [isRefreshingMedia]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -217,9 +238,7 @@ export function ImagePreviewModal({
   if (!isOpen || !mounted) return null;
 
   const currentMedia = displayMediaList[currentIndex] || displayMediaList[0];
-  const activeThumbOrImage = currentMedia || fallbackThumbnail;
-  const isImageExpired = !activeVideo && activeThumbOrImage ? isFbCdnUrlExpired(activeThumbOrImage) : false;
-  const isExpiredImage = !activeVideo && Boolean(activeThumbOrImage) && (isImageExpired || imgError);
+  const isExpiredImage = isExpiredImageBanner;
   const downloadHref = activeVideo || currentMedia || fallbackThumbnail;
   const fullSizeHref = activeVideo || currentMedia || fallbackThumbnail;
 
@@ -496,6 +515,39 @@ export function ImagePreviewModal({
               </div>
             )}
 
+            {/* Transient Browser Playback / Load Error Notice (CDN token still valid) */}
+            {!isExpiredVideo && !isExpiredImage && (isVideoPlaybackError || isImageLoadError) && (
+              <div className="absolute top-3 left-3 right-3 sm:right-auto z-30 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 text-xs shadow-lg backdrop-blur-md">
+                <AlertTriangle className="w-4 h-4 text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {isVideoPlaybackError
+                    ? "Video playback interrupted • Showing snapshot"
+                    : "Image failed to load"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVideoError(false);
+                    setImgError(false);
+                  }}
+                  className="ml-auto sm:ml-2 px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold border border-indigo-400/30 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <RotateCw className="w-3 h-3" />
+                  <span>Retry</span>
+                </button>
+                {onRefreshMedia && (
+                  <button
+                    type="button"
+                    onClick={(e) => onRefreshMedia(e, { force: true })}
+                    disabled={isRefreshingMedia}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-600/50 flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <span>{isRefreshingMedia ? "Refreshing..." : "Refresh"}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Carousel Previous Button */}
             {displayMediaList.length > 1 && !activeVideo && (
               <button
@@ -514,9 +566,10 @@ export function ImagePreviewModal({
             <div className="relative flex items-center justify-center max-h-[75vh] max-w-full rounded-xl overflow-hidden shadow-2xl border border-slate-800/80 bg-slate-950">
               {activeVideo ? (
                 <video
+                  key={activeVideo}
                   ref={videoRef}
                   src={activeVideo}
-                  poster={fallbackThumbnail || undefined}
+                  poster={getSmartMediaUrl(fallbackThumbnail) || undefined}
                   controls
                   autoPlay
                   playsInline

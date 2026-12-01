@@ -299,6 +299,7 @@ export function ProductCreativesDrawer({
                   <div className="relative w-full md:w-48 aspect-4/3 md:aspect-square rounded-lg overflow-hidden bg-muted/60 shrink-0 border border-border/80">
                     {videoUrl ? (
                       <video
+                        key={videoUrl}
                         id={`video-player-${ad.id}`}
                         src={videoUrl}
                         poster={smartThumb || undefined}
