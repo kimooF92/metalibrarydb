@@ -125,6 +125,9 @@ export const AD_STATUS_AD_COLUMNS = {
   adArchiveId: true,
   isArchived: true,
   archivedAt: true,
+  mediaUrls: true,
+  thumbnailUrl: true,
+  mediaType: true,
 } as const;
 
 export function projectionIncludesRawExtract(projection: Record<string, unknown>): boolean {
