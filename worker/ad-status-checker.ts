@@ -1,15 +1,22 @@
 import { Page } from "playwright";
 import { db } from "../db";
 import { ads, scrapedProducts, adObservations } from "../db/schema";
-import { eq, and, sql } from "drizzle-orm";
-import { randomDelay, DELAY_CONFIG } from "./throttle";
+import { eq } from "drizzle-orm";
+import { randomDelay } from "./throttle";
 import { AD_STATUS_AD_COLUMNS, AD_STATUS_PRODUCT_COLUMNS } from "../lib/product-projections";
+import { extractSingleAdFromPage } from "../lib/meta-single-ad-extractor";
+import { consolidateRefreshedMedia, resolveRefreshedMediaType } from "../lib/ad-media-utils";
 
 export interface SingleAdStatusResult {
   adArchiveId: string;
   status: "active" | "inactive" | "not_found" | "rate_limited" | "error";
   reason?: string;
   checkedAt: Date;
+  videoSrc?: string | null;
+  videoPoster?: string | null;
+  cardImages?: string[];
+  hasVideoElement?: boolean;
+  interceptedVideos?: string[];
 }
 
 export interface VerifyProductResult {
@@ -29,151 +36,56 @@ export interface VerifyProductResult {
     adArchiveId: string;
     previousStatus: "active" | "inactive";
     currentStatus: "active" | "inactive" | "not_found" | "error";
+    videoRefreshed?: boolean;
+    refreshedVideoUrl?: string | null;
   }>;
 }
 
 /**
- * Checks a single Meta Ad status by directly navigating to its unique Ad Archive URL.
+ * Checks a single Meta Ad status and extracts creative media by navigating to its Ad Archive URL
+ * using the canonical single-ad extractor shared with Trigger.dev refreshers.
  * URL Format: https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=<adArchiveId>
  */
 export async function checkSingleAdStatus(
   page: Page,
   adArchiveId: string
 ): Promise<SingleAdStatusResult> {
-  const url = `https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=${adArchiveId}`;
   const now = new Date();
 
   try {
     await randomDelay(1000, 2000);
 
-    await page.goto(url, {
-      waitUntil: "domcontentloaded",
-      timeout: parseInt(process.env.PAGE_TIMEOUT || "30000", 10),
+    const extraction = await extractSingleAdFromPage(page, adArchiveId, {
+      timeoutMs: parseInt(process.env.PAGE_TIMEOUT || "30000", 10),
     });
 
-    // Wait for content to render (either the card or zero-state message)
-    await page.waitForTimeout(2500);
+    let status: SingleAdStatusResult["status"] = "not_found";
+    let reason = "Target ad card structure expired/unavailable";
 
-    const evaluation = await page.evaluate((targetId) => {
-      const bodyText = document.body ? document.body.innerText || document.body.textContent || "" : "";
-
-      // 1. Check for Rate limit / CAPTCHA
-      if (
-        /confirm it'?s you|security check|enter the code below|unusual activity|prouvez que vous êtes un humain/i.test(bodyText)
-      ) {
-        return { status: "rate_limited", reason: "CAPTCHA required" };
-      }
-
-      if (
-        /rate limit exceeded|too many requests|temporarily blocked/i.test(bodyText)
-      ) {
-        return { status: "rate_limited", reason: "Rate limited" };
-      }
-
-      // 2. Check for Zero-state / Expired / 404 on the overall page
-      const zeroAdRegex =
-        /no\s+ads?\s+match|no\s+results?\s+found|no\s+active\s+ads|ad\s+isn['’]?t\s+in\s+the\s+ad\s+library|ad\s+is\s+not\s+in\s+the\s+ad\s+library|aucun\s+résultat|sin\s+resultados|keine\s+ergebnisse|there\s+are\s+no\s+ads|0\s+matching\s+ads|0\s+ads\s+match|aucun\s+résultat\s+ne\s+correspond|ningún\s+anuncio\s+coincide|keine\s+anzeigen\s+stimmen|this\s+ad\s+has\s+expired|ad\s+not\s+found|ce\s+contenu\s+n'est\s+pas\s+disponible|ne\s+figure\s+pas\s+dans\s+la\s+bibliothèque|الإعلان\s+غير\s+موجود/i;
-
-      if (zeroAdRegex.test(bodyText) || /\b0\s+results\b/i.test(bodyText) || /~\s?0\s+results/i.test(bodyText)) {
-        return { status: "not_found", reason: "Ad not found, expired, or not in Ad Library" };
-      }
-
-      // 3. Find target Ad Card container strictly containing the target ID
-      const allDivs = Array.from(document.querySelectorAll("div"));
-      const candidateDivs: HTMLDivElement[] = [];
-
-      for (const div of allDivs) {
-        const text = div.textContent || "";
-        const idRegex = new RegExp(`(?:Library ID|ID dans la bibliothèque|Identifiant|Identificador|معرّف المكتبة|ID)\\s*[:\\s]\\s*${targetId}`, "i");
-        if (idRegex.test(text) || text.includes(targetId)) {
-          candidateDivs.push(div as HTMLDivElement);
-        }
-      }
-
-      if (candidateDivs.length === 0) {
-        // The specific ad ID does not exist on the rendered page (expired, deleted, or removed)
-        return {
-          status: "not_found",
-          reason: `Ad Archive ID ${targetId} is not present in rendered results (expired/removed)`,
-        };
-      }
-
-      // Sort candidate divs by textContent length ASC
-      candidateDivs.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
-
-      // Find the card container that has Sponsored or See ad details or media or Active/Inactive label
-      let targetCard: HTMLDivElement | null = null;
-      for (const candidate of candidateDivs) {
-        const cText = candidate.textContent || "";
-        if (cText.length > 12000) continue;
-
-        const hasCardLabels =
-          cText.includes("Sponsored") ||
-          cText.includes("Sponsorisé") ||
-          cText.includes("إعلان ممول") ||
-          cText.includes("See ad details") ||
-          cText.includes("Voir les détails") ||
-          cText.includes("Started running") ||
-          cText.includes("Lancé le") ||
-          cText.includes("Active") ||
-          cText.includes("Inactive") ||
-          cText.includes("Inactif") ||
-          cText.includes("Actif") ||
-          cText.includes("غير نشط") ||
-          cText.includes("نشط");
-
-        const hasMedia =
-          candidate.querySelector('img[src*="fbcdn"], img[src*="scontent"], video, a[href*="l.facebook.com"]') !== null;
-
-        if (hasCardLabels || hasMedia) {
-          targetCard = candidate;
-          break;
-        }
-      }
-
-      if (!targetCard) {
-        targetCard = candidateDivs.find((d) => (d.textContent || "").length >= 80) || candidateDivs[0];
-      }
-
-      const cardText = targetCard ? targetCard.innerText || targetCard.textContent || "" : "";
-
-      // 4. Check for Inactive badge (multilingual) strictly inside this ad's card
-      const isInactive =
-        cardText.includes("Inactive") ||
-        cardText.includes("غير نشط") ||
-        cardText.includes("Inactif") ||
-        cardText.includes("Inactivo") ||
-        cardText.includes("Inaktiv");
-
-      // 5. Check for Active badge (multilingual) strictly inside this ad's card
-      const isActive =
-        cardText.includes("Active") ||
-        cardText.includes("نشط") ||
-        cardText.includes("Actif") ||
-        cardText.includes("Activo") ||
-        cardText.includes("Aktiv");
-
-      if (isInactive) {
-        return { status: "inactive", reason: "Ad card marked Inactive" };
-      }
-
-      if (isActive) {
-        return { status: "active", reason: "Ad card marked Active" };
-      }
-
-      // If we see library ID or started running info on THIS SPECIFIC CARD without inactive flag, treat as active
-      if (cardText.includes(targetId) && /Started running|Lancé le|En cours|Diffusé|Sponsored|Sponsorisé/i.test(cardText)) {
-        return { status: "active", reason: "Ad found running" };
-      }
-
-      return { status: "not_found", reason: "Target ad card structure expired/unavailable" };
-    }, adArchiveId);
+    if (extraction.isRateLimited) {
+      status = "rate_limited";
+      reason = "CAPTCHA or rate limit required by Meta";
+    } else if (extraction.isNotFound) {
+      status = "not_found";
+      reason = "Ad not found, expired, or not in Ad Library";
+    } else if (extraction.isInactive) {
+      status = "inactive";
+      reason = "Ad card marked Inactive";
+    } else if (extraction.isActive) {
+      status = "active";
+      reason = "Ad card marked Active";
+    }
 
     return {
       adArchiveId,
-      status: evaluation.status as any,
-      reason: evaluation.reason,
+      status,
+      reason,
       checkedAt: now,
+      videoSrc: extraction.videoSrc,
+      videoPoster: extraction.videoPoster,
+      cardImages: extraction.cardImages,
+      hasVideoElement: extraction.hasVideoElement,
+      interceptedVideos: extraction.interceptedVideos,
     };
   } catch (err: any) {
     return {
@@ -267,31 +179,66 @@ export async function verifyProductFavoriteAds(
     const previousStatus = ad.isArchived ? "inactive" : "active";
     const result = await checkSingleAdStatus(page, ad.adArchiveId);
 
-    if (result.status === "active") {
-      activeCount++;
+    if (result.status === "active" || result.status === "inactive") {
+      const isAdActive = result.status === "active";
+      if (isAdActive) activeCount++;
+      else inactiveCount++;
+
+      const consolidated = consolidateRefreshedMedia({
+        existingMediaUrls: ad.mediaUrls,
+        existingThumbnailUrl: ad.thumbnailUrl,
+        existingMediaType: ad.mediaType,
+        cardImages: result.cardImages,
+        videoSrc: result.videoSrc,
+        videoPoster: result.videoPoster,
+        hasVideoElement: result.hasVideoElement,
+        interceptedVideos: result.interceptedVideos,
+        isNotFound: false,
+      });
+
+      const resolvedMediaType = resolveRefreshedMediaType({
+        existingMediaType: ad.mediaType,
+        discoveredVideoUrl: consolidated.discoveredVideoUrl,
+        hasVideoElement: result.hasVideoElement,
+        updatedMediaUrls: consolidated.updatedMediaUrls,
+      });
+
+      const mediaChanged =
+        consolidated.videoRefreshed ||
+        consolidated.thumbnailRefreshed ||
+        resolvedMediaType !== ad.mediaType;
+
       await db
         .update(ads)
         .set({
-          isArchived: false,
-          archivedAt: null,
+          isArchived: !isAdActive,
+          archivedAt: isAdActive ? null : ad.archivedAt || now,
           lastSeenAt: now,
           updatedAt: now,
+          ...(mediaChanged
+            ? {
+                mediaType: resolvedMediaType,
+                mediaUrls: consolidated.updatedMediaUrls,
+                thumbnailUrl: consolidated.updatedThumbnailUrl,
+              }
+            : {}),
         })
         .where(eq(ads.id, ad.id));
 
       await db
         .update(adObservations)
-        .set({ isActive: true })
+        .set({ isActive: isAdActive })
         .where(eq(adObservations.adId, ad.id));
 
       updatedAds.push({
         adArchiveId: ad.adArchiveId,
         previousStatus,
-        currentStatus: "active",
+        currentStatus: result.status,
+        videoRefreshed: consolidated.videoRefreshed,
+        refreshedVideoUrl: consolidated.discoveredVideoUrl,
       });
-    } else if (result.status === "inactive" || result.status === "not_found") {
-      if (result.status === "inactive") inactiveCount++;
-      else notFoundCount++;
+    } else if (result.status === "not_found") {
+      notFoundCount++;
 
       await db
         .update(ads)
