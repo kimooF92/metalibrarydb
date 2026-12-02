@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import type { Ad, ScrapedProduct } from "@/types";
 import type { AdMediaConfig, AdActionsConfig } from "../types";
 import { resolveDestinationUrl, getCleanDomain } from "@/lib/utils";
-import { isFbCdnUrlExpired, isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd, resolveAdMediaDisplayState } from "@/lib/fb-cdn";
 import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { useToast } from "@/components/toast-context";
@@ -34,7 +34,7 @@ export function useAdCardState(
   const [isExtractingProduct, setIsExtractingProduct] = useState(false);
   const [extractedProduct, setExtractedProduct] = useState<ScrapedProduct | null>(ad.product || null);
   const [showScoreTooltip, setShowScoreTooltip] = useState(false);
-  const hasAutoRefreshedRef = useRef(false);
+  const autoRefreshedKeyRef = useRef<string | null>(null);
 
   // Sync when prop updates (reset carouselIndex to 0)
   useEffect(() => {
@@ -44,13 +44,9 @@ export function useAdCardState(
     setVideoError(false);
     setIsPlayingVideo(false);
     setCarouselIndex(0); // Eliminate wrong slide display on ad prop updates
-    hasAutoRefreshedRef.current = false;
   }, [ad]);
 
   const firstVideoUrl = currentAd.mediaUrls?.find(isGenuineVideoUrl) || null;
-
-  const isVideoExpired = firstVideoUrl ? isFbCdnUrlExpired(firstVideoUrl) : false;
-  const canPlayVideo = Boolean(firstVideoUrl) && !isVideoExpired && !videoError;
 
   const isVideoAd =
     currentAd.mediaType === "video" ||
@@ -64,6 +60,18 @@ export function useAdCardState(
     currentAd.signedThumbnailUrl ||
     currentAd.thumbnailUrl ||
     (imageSlides.length > 0 ? imageSlides[0] : null);
+
+  const {
+    activeVideo,
+    isVideoExpired,
+  } = resolveAdMediaDisplayState({
+    isVideoAd,
+    videoUrl: firstVideoUrl,
+    thumbnailOrImageUrl: displayThumbnail,
+    videoError,
+    imgError,
+  });
+  const canPlayVideo = Boolean(activeVideo);
 
   const isCarousel = currentAd.mediaType === "carousel" || imageSlides.length > 1;
 
@@ -114,13 +122,13 @@ export function useAdCardState(
       }
     }
 
-    // Auto-refresh when modal is opened AND media CDN link is expired, missing, or errored
+    // Auto-refresh once when modal is opened AND media CDN link is genuinely expired or missing
     const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(latestAd);
-    const hasRuntimeError = imgError || videoError;
+    const attemptKey = `${latestAd.id}:${firstVideoUrl || "none"}`;
 
-    if ((isExpired || isMissingMedia || hasRuntimeError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
-      hasAutoRefreshedRef.current = true;
-      handleRefreshMedia(undefined, { force: hasRuntimeError || isMissingMedia });
+    if ((isExpired || isMissingMedia) && !isRefreshingMedia && autoRefreshedKeyRef.current !== attemptKey) {
+      autoRefreshedKeyRef.current = attemptKey;
+      handleRefreshMedia(undefined, { force: false });
     }
   };
 

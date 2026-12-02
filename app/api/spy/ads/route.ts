@@ -9,7 +9,8 @@ import { enrichAdsWithCreativeClusters, getDeduplicatedCreativeHeroAds } from "@
 import { PRIVATE_AUTH_VARY, PRIVATE_READ_CACHE_CONTROL } from "@/lib/http-cache";
 import { getActiveWorkspace } from "@/lib/workspace-server";
 import { getCached, setCached, getEntityCacheVersion, buildCanonicalFilterHash } from "@/lib/cache-service";
-import { batchFindProductsByUrls } from "@/lib/product-url-matcher";
+import { batchFindProductsByUrls, generateUrlSearchVariants } from "@/lib/product-url-matcher";
+import { buildProductAdLinkWhere } from "@/lib/product-ingest";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -192,20 +193,12 @@ export async function GET(req: NextRequest) {
 
         if (prod?.url) {
           const cleanProdUrl = prod.url.replace(/\/+$/, "");
-          // Re-link any matching unlinked ads in PostgreSQL
+          const searchVariants = generateUrlSearchVariants(prod.url);
+          // Re-link any matching unlinked ads in PostgreSQL across http/https, www, and query variants
           await db
             .update(ads)
             .set({ productId: prod.id, updatedAt: new Date() })
-            .where(
-              and(
-                isNull(ads.productId),
-                or(
-                  eq(ads.linkUrl, cleanProdUrl),
-                  eq(ads.linkUrl, `${cleanProdUrl}/`),
-                  sql`LOWER(TRIM(TRAILING '/' FROM SPLIT_PART(${ads.linkUrl}, '?', 1))) = LOWER(${cleanProdUrl})`
-                )
-              )
-            );
+            .where(and(isNull(ads.productId), buildProductAdLinkWhere(cleanProdUrl, searchVariants)));
         }
       } catch (e) {
         console.warn("[Ad Feed] Self-heal lookup error for productId:", productId, e);
@@ -451,6 +444,12 @@ export async function GET(req: NextRequest) {
     } else if (sortBy === "first_seen_at") {
       outerOrderBy = [
         sortOrder === "asc" ? asc(subquery.firstSeenAt) : desc(subquery.firstSeenAt),
+        desc(subquery.startedRunningOn),
+        desc(subquery.id),
+      ];
+    } else if (sortBy === "created_at") {
+      outerOrderBy = [
+        sortOrder === "asc" ? asc(subquery.createdAt) : desc(subquery.createdAt),
         desc(subquery.startedRunningOn),
         desc(subquery.id),
       ];

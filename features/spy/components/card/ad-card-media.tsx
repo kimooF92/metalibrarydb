@@ -137,7 +137,8 @@ export function AdCardMedia({
             loop
             {...({ referrerPolicy: "no-referrer" } as any)}
             className="w-full h-full object-contain transition-transform duration-300 group-hover/media:scale-[1.02] drop-shadow-md rounded-lg"
-            onError={() => {
+            onError={(e) => {
+              if (e.currentTarget.error?.code === 1) return; // Ignore MEDIA_ERR_ABORTED on hover-out/unmount
               onVideoError();
               onPlayingVideoChange(false);
             }}

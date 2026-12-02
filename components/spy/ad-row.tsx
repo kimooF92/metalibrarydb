@@ -70,14 +70,13 @@ export function AdRow({ ad, onArchiveToggle, onExcludeBrand, onMediaRefreshed }:
   const [isRefreshingMedia, setIsRefreshingMedia] = useState(false);
   const [isExtractingProduct, setIsExtractingProduct] = useState(false);
   const [extractedProduct, setExtractedProduct] = useState<ScrapedProduct | null>(ad.product || null);
-  const hasAutoRefreshedRef = useRef(false);
+  const autoRefreshedKeyRef = useRef<string | null>(null);
 
   // Sync when prop updates
   useEffect(() => {
     setCurrentAd(ad);
     setIsArchived(Boolean(ad.isArchived));
     if (ad.product) setExtractedProduct(ad.product);
-    hasAutoRefreshedRef.current = false;
   }, [ad]);
 
   const firstVideoUrl = currentAd.mediaUrls?.find(isGenuineVideoUrl) || null;
@@ -128,12 +127,13 @@ export function AdRow({ ad, onArchiveToggle, onExcludeBrand, onMediaRefreshed }:
       }
     }
 
-    // Auto-refresh when modal is opened AND media CDN link is expired, missing, or errored
+    // Auto-refresh once when modal is opened AND media CDN link is genuinely expired or missing
     const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(latestAd);
+    const attemptKey = `${latestAd.id}:${firstVideoUrl || "none"}`;
 
-    if ((isExpired || isMissingMedia || imgError) && !isRefreshingMedia && !hasAutoRefreshedRef.current) {
-      hasAutoRefreshedRef.current = true;
-      handleRefreshMedia(undefined, { force: imgError || isMissingMedia });
+    if ((isExpired || isMissingMedia) && !isRefreshingMedia && autoRefreshedKeyRef.current !== attemptKey) {
+      autoRefreshedKeyRef.current = attemptKey;
+      handleRefreshMedia(undefined, { force: false });
     }
   };
 

@@ -298,5 +298,25 @@ describe("ad-media-utils", () => {
       assert.deepEqual(res.updatedMediaUrls, [b2Img1, b2Img2]);
       assert.equal(res.updatedThumbnailUrl, b2Thumb);
     });
+
+    it("replaces legacy B2 .mp4 URL with freshly discovered Meta CDN video while keeping B2 thumbnail", () => {
+      const b2Thumb = "/api/spy/b2-media?key=thumbnails%2Fthumb.webp";
+      const legacyB2Video = "/api/spy/b2-media?key=videos%2Fold.mp4";
+      const freshMetaVideo = "https://video.xx.fbcdn.net/o1/v/t2/fresh.mp4?oe=70DF6380";
+
+      const res = consolidateRefreshedMedia({
+        existingMediaUrls: [legacyB2Video],
+        existingThumbnailUrl: b2Thumb,
+        existingMediaType: "video",
+        isNotFound: false,
+        hasVideoElement: true,
+        videoSrc: freshMetaVideo,
+      });
+
+      assert.equal(res.discoveredVideoUrl, freshMetaVideo);
+      assert.deepEqual(res.updatedMediaUrls, [freshMetaVideo]);
+      assert.equal(res.updatedThumbnailUrl, b2Thumb);
+      assert.equal(res.videoRefreshed, true);
+    });
   });
 });

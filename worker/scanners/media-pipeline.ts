@@ -57,7 +57,6 @@ export async function processAdMedia(adData: {
           ) {
             return url;
           }
-          const MAX_WORKER_VIDEO_BYTES = 30 * 1024 * 1024;
           const isImageExtension = /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
           const isUrlVid =
             !isImageExtension &&
@@ -66,18 +65,17 @@ export async function processAdMedia(adData: {
               url.includes("fbcdn.net/o1/v/") ||
               (adData.mediaType === "video" && idx === 0));
 
-          // Save B2 storage & egress: keep non-favorite .mp4 streams on Meta CDN (refreshed on every scan)
-          if (isUrlVid && !adData.uploadVideosToB2) {
+          // Never upload .mp4 videos to B2; keep video streams on Meta CDN
+          if (isUrlVid) {
             return url;
           }
 
-          // Upload favorite videos (up to 30 MB), image assets, and carousel slides to permanent CDN
+          // Upload image assets and carousel slides to permanent B2 storage
           try {
             const res = await uploadMediaWithHashing(
               url,
-              isUrlVid ? "videos" : "images",
-              `${adData.adArchiveId}_${idx}`,
-              isUrlVid ? { maxBytes: MAX_WORKER_VIDEO_BYTES } : undefined
+              "images",
+              `${adData.adArchiveId}_${idx}`
             );
             if (res && res.url) {
               if (!mediaHash) mediaHash = res.mediaHash;

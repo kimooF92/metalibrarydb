@@ -83,10 +83,10 @@ export function ProductClusterModal({
   const handleSelectAdForPreview = (item: Ad) => {
     setPreviewAd(item);
 
-    // Auto-refresh when modal is opened AND media CDN link is expired or missing
+    // Auto-refresh once (non-forced) when modal is opened AND media CDN link is expired or missing
     const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(item);
     if ((isExpired || isMissingMedia) && !isRefreshingPreviewAd) {
-      void runPreviewAdRefresh(item, isMissingMedia);
+      void runPreviewAdRefresh(item, false);
     }
   };
 

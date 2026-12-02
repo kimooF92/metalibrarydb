@@ -1,11 +1,17 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import NextImage from "next/image";
 import { Ad } from "@/types";
 import { useToast } from "@/components/toast-context";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
-import { isGenuineVideoUrl, deduplicateAdsByMedia } from "@/lib/fb-cdn";
+import {
+  isGenuineVideoUrl,
+  deduplicateAdsByIdAndArchiveId,
+  deduplicateAdsByMedia,
+  getAdMediaExpirationStatus,
+} from "@/lib/fb-cdn";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { cn } from "@/lib/utils";
 import {
   RotateCw,
@@ -19,6 +25,13 @@ import {
   Link2,
 } from "lucide-react";
 
+interface ModalAdGalleryPagination {
+  total: number;
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  onLoadMore: () => void;
+}
+
 interface ModalAdGalleryProps {
   productId: string;
   linkedAds: Ad[];
@@ -28,6 +41,7 @@ interface ModalAdGalleryProps {
   onQueueVerify: () => void;
   isQueueingVerify: boolean;
   onOpenLightbox: (ad: Ad, filteredAds?: Ad[]) => void;
+  pagination?: ModalAdGalleryPagination;
 }
 
 export function ModalAdGallery({
@@ -39,15 +53,57 @@ export function ModalAdGallery({
   onQueueVerify,
   isQueueingVerify,
   onOpenLightbox,
+  pagination,
 }: ModalAdGalleryProps) {
   const { showToast } = useToast();
   const [adFilter, setAdFilter] = useState<"all" | "active" | "stopped" | "video" | "image">("all");
+  const [groupSameCreatives, setGroupSameCreatives] = useState(false);
   const [newAdInput, setNewAdInput] = useState("");
   const [isLinkingAd, setIsLinkingAd] = useState(false);
   const [unlinkingAdId, setUnlinkingAdId] = useState<string | null>(null);
+  const [autoHydratingIds, setAutoHydratingIds] = useState<Set<string>>(new Set());
+  const autoHydratedIdsRef = useRef<Set<string>>(new Set());
 
-  // Deduplicate linkedAds by id, adArchiveId, and canonical B2-safe media signature
-  const uniqueLinkedAds = useMemo(() => deduplicateAdsByMedia(linkedAds), [linkedAds]);
+  // Always preserve every distinct adArchiveId by default so newly added ad copies never vanish;
+  // allow users to toggle "Unique Creatives" on large products if desired.
+  const allCopyAds = useMemo(() => deduplicateAdsByIdAndArchiveId(linkedAds), [linkedAds]);
+  const creativeGroupedAds = useMemo(() => deduplicateAdsByMedia(allCopyAds), [allCopyAds]);
+  const uniqueLinkedAds = groupSameCreatives ? creativeGroupedAds : allCopyAds;
+
+  useEffect(() => {
+    const missingMediaAds = allCopyAds
+      .filter((a) => {
+        if (!a?.id || autoHydratedIdsRef.current.has(a.id)) return false;
+        const { isMissingMedia } = getAdMediaExpirationStatus(a);
+        return isMissingMedia;
+      })
+      .slice(0, 3);
+
+    if (missingMediaAds.length === 0) return;
+
+    missingMediaAds.forEach((a) => autoHydratedIdsRef.current.add(a.id));
+    setAutoHydratingIds((prev) => {
+      const next = new Set(prev);
+      missingMediaAds.forEach((a) => next.add(a.id));
+      return next;
+    });
+
+    Promise.allSettled(
+      missingMediaAds.map((a) => requestAdMediaRefresh(a.id, { force: false }))
+    ).then((results) => {
+      setAutoHydratingIds((prev) => {
+        const next = new Set(prev);
+        missingMediaAds.forEach((a) => next.delete(a.id));
+        return next;
+      });
+      const updatedAny = results.some(
+        (r) => r.status === "fulfilled" && r.value?.success && r.value?.ad
+      );
+      if (updatedAny) {
+        void onRefreshAds();
+      }
+    });
+  }, [allCopyAds, onRefreshAds]);
 
   const activeLinkedAds = uniqueLinkedAds.filter((a: any) => !a.isArchived && a.isActive !== false);
   const inactiveLinkedAds = uniqueLinkedAds.filter((a: any) => a.isArchived || a.isActive === false);
@@ -252,11 +308,30 @@ export function ModalAdGallery({
             )}
           </div>
 
-          {activeLinkedAds.length >= 3 && (
-            <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[11px] font-bold border border-amber-500/20 shrink-0">
-              Scaled Winner
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {allCopyAds.length > creativeGroupedAds.length && (
+              <button
+                type="button"
+                onClick={() => setGroupSameCreatives((prev) => !prev)}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer",
+                  groupSameCreatives
+                    ? "bg-indigo-600 text-white border-indigo-600"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700"
+                )}
+                title="Switch between all ad copies and unique creative visuals"
+              >
+                {groupSameCreatives
+                  ? `Unique (${creativeGroupedAds.length})`
+                  : `All Copies (${allCopyAds.length})`}
+              </button>
+            )}
+            {activeLinkedAds.length >= 3 && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[11px] font-bold border border-amber-500/20 shrink-0">
+                Scaled Winner
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -312,7 +387,11 @@ export function ModalAdGallery({
             const rawThumb = ad.signedThumbnailUrl || ad.thumbnailUrl || ad.mediaUrls?.find((u: string) => !isGenuineVideoUrl(u)) || null;
             const smartThumb = rawThumb ? getSmartMediaUrl(rawThumb) : null;
             const isThisUnlinking = unlinkingAdId === ad.id;
+            const isAutoHydrating = autoHydratingIds.has(ad.id);
             const duration = getAdDuration(ad);
+            const isNewlyAdded = Boolean(
+              ad.createdAt && Date.now() - new Date(ad.createdAt).getTime() < 24 * 60 * 60 * 1000
+            );
 
             return (
               <div
@@ -342,6 +421,11 @@ export function ModalAdGallery({
                       <span className={cn("w-1.5 h-1.5 rounded-full", isAdArchived ? "bg-rose-500" : "bg-emerald-500 animate-pulse")} />
                       <span>{isAdArchived ? "Stopped" : "Active"}</span>
                     </span>
+                    {isNewlyAdded && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 text-[9px] font-extrabold uppercase tracking-wide shrink-0">
+                        New
+                      </span>
+                    )}
                     {duration && (
                       <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium truncate">
                         • {duration}
@@ -401,6 +485,11 @@ export function ModalAdGallery({
                         isAdArchived && "grayscale-[30%]"
                       )}
                     />
+                  ) : isAutoHydrating ? (
+                    <div className="flex flex-col items-center justify-center gap-1.5 text-indigo-500">
+                      <RotateCw className="w-6 h-6 animate-spin" />
+                      <span className="text-[10px] font-semibold">Fetching creative…</span>
+                    </div>
                   ) : isVideo ? (
                     <div className="flex flex-col items-center justify-center gap-1.5 text-indigo-500">
                       <Play className="w-10 h-10 fill-indigo-500/20" />
@@ -438,12 +527,17 @@ export function ModalAdGallery({
 
                 {/* Card Footer: Page Name & Caption Snippet */}
                 <div className="p-2.5 space-y-1 bg-white dark:bg-slate-900">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                  <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-slate-800 dark:text-slate-200">
                     <span className="truncate">{ad.pageName || `Advertiser ${ad.pageId || ""}`}</span>
                     <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
                       {isVideo ? "Video" : "Image"}
                     </span>
                   </div>
+                  {ad.adArchiveId && (
+                    <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                      ID {ad.adArchiveId}
+                    </div>
+                  )}
                   {ad.caption && (
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1 text-left">
                       {ad.caption}
@@ -453,6 +547,24 @@ export function ModalAdGallery({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {pagination?.hasMore && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={pagination.onLoadMore}
+            disabled={pagination.isLoadingMore}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 border border-indigo-200 dark:border-indigo-800/60 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {pagination.isLoadingMore && <RotateCw className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {pagination.isLoadingMore
+                ? "Loading more ads…"
+                : `Load More Ads (${Math.max(0, pagination.total - allCopyAds.length)} remaining)`}
+            </span>
+          </button>
         </div>
       )}
     </div>

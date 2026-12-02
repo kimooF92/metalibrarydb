@@ -80,6 +80,15 @@ describe("Ad Upsert & Media Merge Utilities", () => {
     assert.deepEqual(mergeMediaUrlsForUpsert([b2Poster], [b2Poster, b2Slide2]), [b2Poster, b2Slide2]);
   });
 
+  it("replaces legacy B2 .mp4 URLs with fresh Meta CDN .mp4 URLs while preserving B2 poster images", () => {
+    const b2Poster = "/api/spy/b2-media?key=images%2Fposter.webp";
+    const legacyB2Video = "/api/spy/b2-media?key=videos%2Fold_clip.mp4";
+    const freshMetaVideo = "https://video.xx.fbcdn.net/o1/v/t2/fresh_clip.mp4?oe=70DF6380";
+
+    const merged = mergeMediaUrlsForUpsert([legacyB2Video, b2Poster], [freshMetaVideo]);
+    assert.deepEqual(merged, [b2Poster, freshMetaVideo]);
+  });
+
   it("recognizes localized French/Arabic CTAs and deep product URLs as product auto-scrape candidates", () => {
     assert.equal(isProductAutoScrapeCandidate("https://shop.tn/products/serum", "Commander"), true);
     assert.equal(isProductAutoScrapeCandidate("https://shop.tn/landing-offer", "En savoir plus"), true);

@@ -143,11 +143,13 @@ export function ImagePreviewModal({
     }
   }, [isOpen, adId]);
 
+  // Auto-refresh once when media CDN link is genuinely expired or completely missing
   useEffect(() => {
     if (!isOpen || !onRefreshMedia) return;
-    if (!videoError && !imgError) return;
+    const isMediaMissing = !activeVideo && !currentOrFallbackImage;
+    if (!isExpiredVideo && !isExpiredImageBanner && !isMediaMissing) return;
 
-    const mediaKey = `${adId || ""}:${videoUrl || ""}:${imageUrls[currentIndex] || fallbackThumbnail || ""}:${videoError}:${imgError}`;
+    const mediaKey = `${adId || ""}:${videoUrl || ""}:${currentOrFallbackImage || ""}`;
     if (isRefreshingMedia) {
       autoRefreshedErrorKeyRef.current = mediaKey;
       return;
@@ -157,13 +159,12 @@ export function ImagePreviewModal({
     void onRefreshMedia(undefined, { force: false });
   }, [
     isOpen,
-    videoError,
-    imgError,
+    activeVideo,
+    isExpiredVideo,
+    isExpiredImageBanner,
     adId,
     videoUrl,
-    imageUrls,
-    currentIndex,
-    fallbackThumbnail,
+    currentOrFallbackImage,
     isRefreshingMedia,
     onRefreshMedia,
   ]);
@@ -529,6 +530,9 @@ export function ImagePreviewModal({
                   onClick={() => {
                     setVideoError(false);
                     setImgError(false);
+                    if (videoRef.current) {
+                      videoRef.current.load();
+                    }
                   }}
                   className="ml-auto sm:ml-2 px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold border border-indigo-400/30 flex items-center gap-1 cursor-pointer shrink-0"
                 >
@@ -576,7 +580,10 @@ export function ImagePreviewModal({
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   {...({ referrerPolicy: "no-referrer" } as any)}
                   className="max-h-[75vh] max-w-full object-contain rounded-xl"
-                  onError={() => setVideoError(true)}
+                  onError={(e) => {
+                    if (e.currentTarget.error?.code === 1) return; // Ignore MEDIA_ERR_ABORTED
+                    setVideoError(true);
+                  }}
                 />
               ) : currentMedia || fallbackThumbnail ? (
                 <img

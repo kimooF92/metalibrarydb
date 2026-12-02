@@ -20,7 +20,7 @@ import type { FreshWinnerProduct, Ad } from "@/types";
 import { formatPrice } from "@/lib/format-price";
 import { useWorkspace } from "@/components/workspace-context";
 import { AdTranscriptViewer } from "./ad-transcript-viewer";
-import { isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd } from "@/lib/fb-cdn";
+import { isGenuineVideoUrl, getAdMediaExpirationStatus, mergeRefreshedAd, resolveAdMediaDisplayState } from "@/lib/fb-cdn";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 
@@ -84,8 +84,7 @@ export function ProductCreativesDrawer({
         .slice(0, 3);
       for (const expiredAd of expiredAds) {
         autoRefreshedIdsRef.current.add(expiredAd.id);
-        const { isMissingMedia } = getAdMediaExpirationStatus(expiredAd);
-        void refreshDrawerAd(expiredAd, isMissingMedia);
+        void refreshDrawerAd(expiredAd, false);
       }
     } catch (err: any) {
       console.error("Failed to load product creatives:", err);
@@ -285,6 +284,11 @@ export function ProductCreativesDrawer({
                 ad.thumbnailUrl ||
                 ad.mediaUrls?.find((u) => !isGenuineVideoUrl(u)) ||
                 null;
+              const { activeVideo } = resolveAdMediaDisplayState({
+                isVideoAd: isVideo,
+                videoUrl,
+                thumbnailOrImageUrl: imageUrl,
+              });
               const smartThumb = imageUrl ? getSmartMediaUrl(imageUrl) : null;
               const metaLibraryUrl = `https://www.facebook.com/ads/library/?id=${encodeURIComponent(
                 ad.adArchiveId
@@ -297,22 +301,16 @@ export function ProductCreativesDrawer({
                 >
                   {/* Media Preview Box */}
                   <div className="relative w-full md:w-48 aspect-4/3 md:aspect-square rounded-lg overflow-hidden bg-muted/60 shrink-0 border border-border/80">
-                    {videoUrl ? (
+                    {activeVideo ? (
                       <video
-                        key={videoUrl}
+                        key={activeVideo}
                         id={`video-player-${ad.id}`}
-                        src={videoUrl}
+                        src={activeVideo}
                         poster={smartThumb || undefined}
                         controls
                         playsInline
                         {...({ referrerPolicy: "no-referrer" } as any)}
                         className="w-full h-full object-cover"
-                        onError={() => {
-                          if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
-                            autoRefreshedIdsRef.current.add(ad.id);
-                            void refreshDrawerAd(ad, false);
-                          }
-                        }}
                       />
                     ) : smartThumb ? (
                       <img
@@ -321,12 +319,6 @@ export function ProductCreativesDrawer({
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                         loading="lazy"
-                        onError={() => {
-                          if (ad.id && !autoRefreshedIdsRef.current.has(ad.id)) {
-                            autoRefreshedIdsRef.current.add(ad.id);
-                            void refreshDrawerAd(ad, false);
-                          }
-                        }}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-muted-foreground">

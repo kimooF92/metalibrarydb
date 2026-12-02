@@ -62,7 +62,8 @@ export async function POST(
     const searchParams = req.nextUrl?.searchParams || new URL(req.url).searchParams;
     const forceRefresh = searchParams.get("force") === "true";
 
-    // 1. Fast skip: If media exists, was refreshed within the last 5 minutes, and is not expired, skip Trigger.dev
+    // 1. Fast skip: If media is valid & unexpired on Meta CDN/B2, skip Trigger.dev unless forced.
+    // Also apply a 2-minute cooldown for missing-media auto-refreshes so unresolvable ads don't loop Playwright.
     const firstVideo = adRecord.mediaUrls?.find(isGenuineVideoUrl);
     const hasImageMedia = Boolean(
       adRecord.thumbnailUrl || adRecord.mediaUrls?.some((u) => !isGenuineVideoUrl(u))
@@ -72,8 +73,15 @@ export async function POST(
     const isThumbExpired = adRecord.thumbnailUrl ? isFbCdnUrlExpired(adRecord.thumbnailUrl) : false;
     const isVidExpired = firstVideo ? isFbCdnUrlExpired(firstVideo) : false;
     const recentRefreshMs = Date.now() - new Date(adRecord.updatedAt || 0).getTime();
+    const isMissingVideoStream = isVideo && !firstVideo;
+    const hasFreshValidMedia =
+      hasMedia &&
+      !isThumbExpired &&
+      (!isVideo || (Boolean(firstVideo) && !isVidExpired));
+    const isWithinMissingMediaCooldown =
+      (!hasMedia || isMissingVideoStream) && recentRefreshMs < 2 * 60 * 1000;
 
-    if (!forceRefresh && hasMedia && recentRefreshMs < 5 * 60 * 1000 && !isThumbExpired && (!isVideo || (firstVideo && !isVidExpired))) {
+    if (!forceRefresh && (hasFreshValidMedia || isWithinMissingMediaCooldown)) {
       const [obs] = await db
         .select({ isActive: adObservations.isActive })
         .from(adObservations)
@@ -89,7 +97,10 @@ export async function POST(
           isActive: isActiveState,
         },
         isActive: isActiveState,
-        message: "Ad media is currently fresh and valid.",
+        cooldownSkipped: isWithinMissingMediaCooldown && !hasFreshValidMedia,
+        message: hasFreshValidMedia
+          ? "Ad media is currently fresh and valid."
+          : "Ad media was checked recently; skipping duplicate Trigger.dev run.",
         adArchiveUrl,
       });
     }

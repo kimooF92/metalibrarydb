@@ -148,12 +148,13 @@ export function ProductCreativeView({
     wasRefreshingRef.current = isRefreshingMedia;
   }, [isRefreshingMedia]);
 
-  // Auto-refresh once when media fails to load at runtime (e.g. 403 before oe expires)
+  // Auto-refresh once when media CDN link is genuinely expired or completely missing
   useEffect(() => {
     if (!onRefreshMedia || !ad?.id) return;
-    if (!videoError && !imgError) return;
+    const isMediaMissing = !videoUrl && !rawThumbnail;
+    if (!needsMediaRefresh && !isMediaMissing) return;
 
-    const mediaKey = `${ad.id}:${videoUrl || ""}:${rawThumbnail || ""}:${videoError}:${imgError}`;
+    const mediaKey = `${ad.id}:${videoUrl || ""}:${rawThumbnail || ""}`;
     if (isRefreshingMedia) {
       autoRefreshedErrorKeyRef.current = mediaKey;
       return;
@@ -161,7 +162,7 @@ export function ProductCreativeView({
     if (autoRefreshedErrorKeyRef.current === mediaKey) return;
     autoRefreshedErrorKeyRef.current = mediaKey;
     void onRefreshMedia(ad, { force: false });
-  }, [ad, videoUrl, rawThumbnail, videoError, imgError, isRefreshingMedia, onRefreshMedia]);
+  }, [ad, videoUrl, rawThumbnail, needsMediaRefresh, isRefreshingMedia, onRefreshMedia]);
 
   const isArchived = Boolean(ad?.isArchived || ad?.isActive === false);
 
@@ -503,6 +504,9 @@ export function ProductCreativeView({
                       onClick={() => {
                         setVideoError(false);
                         setImgError(false);
+                        if (videoRef.current) {
+                          videoRef.current.load();
+                        }
                       }}
                       className="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-bold border border-indigo-400/30 flex items-center gap-1 cursor-pointer"
                     >
@@ -535,7 +539,10 @@ export function ProductCreativeView({
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   {...({ referrerPolicy: "no-referrer" } as any)}
                   className="w-full h-full object-contain bg-black"
-                  onError={() => setVideoError(true)}
+                  onError={(e) => {
+                    if (e.currentTarget.error?.code === 1) return; // Ignore MEDIA_ERR_ABORTED
+                    setVideoError(true);
+                  }}
                 />
               ) : smartThumbnail ? (
                 <NextImage

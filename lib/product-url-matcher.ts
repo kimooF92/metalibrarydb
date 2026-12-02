@@ -383,7 +383,7 @@ export async function syncMatchedProductsAndBackfillPageAds(params: {
       pageAdFilters.push(eq(ads.pageId, validPageId));
     }
 
-    // Lean projection for unlinked ads belonging to this tracked page
+    // Lean projection for unlinked ads belonging to this tracked page (newest first; skip social URLs)
     const unlinkedAds = await db
       .select({
         id: ads.id,
@@ -395,9 +395,11 @@ export async function syncMatchedProductsAndBackfillPageAds(params: {
           isNull(ads.productId),
           isNotNull(ads.linkUrl),
           sql`${ads.linkUrl} != ''`,
+          sql`${ads.linkUrl} !~* '(facebook\\.com|fb\\.me|wa\\.me|whatsapp\\.com|m\\.me|instagram\\.com)'`,
           or(...pageAdFilters)
         )
       )
+      .orderBy(desc(ads.createdAt), desc(ads.updatedAt))
       .limit(500);
 
     if (unlinkedAds.length > 0) {

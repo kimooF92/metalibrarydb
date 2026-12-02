@@ -1,10 +1,10 @@
 import { chromium, Browser, BrowserContext, Page } from "playwright";
 import { db } from "../../db";
-import { ads, adObservations, trackedPages, scrapedProducts } from "../../db/schema";
-import { eq, sql } from "drizzle-orm";
+import { ads, adObservations, trackedPages } from "../../db/schema";
+import { eq } from "drizzle-orm";
 import { deleteByPrefix, invalidateWorkspaceEntities } from "../../lib/cache-service";
 import { isB2Configured, uploadMediaWithHashing } from "../../lib/b2-storage";
-import { isPermanentMediaUrl, isGenuineVideoUrl } from "../../lib/fb-cdn";
+import { isPermanentMediaUrl, isGenuineVideoUrl, isFbCdnUrlExpired } from "../../lib/fb-cdn";
 import {
   consolidateRefreshedMedia,
   resolveRefreshedMediaType,
@@ -60,10 +60,8 @@ export async function refreshSingleAdMedia(
       isArchived: ads.isArchived,
       archivedAt: ads.archivedAt,
       lastSeenAt: ads.lastSeenAt,
-      isFavoriteProduct: sql<boolean>`COALESCE(${scrapedProducts.isFavorite}, false) OR COALESCE(${scrapedProducts.isFavoriteStaff}, false)`,
     })
     .from(ads)
-    .leftJoin(scrapedProducts, eq(ads.productId, scrapedProducts.id))
     .where(adId ? eq(ads.id, adId) : eq(ads.adArchiveId, inputArchiveId!))
     .limit(1);
 
@@ -78,18 +76,17 @@ export async function refreshSingleAdMedia(
 
   const adArchiveUrl = `https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=${archiveId}`;
 
-  // 2. Check if media is already permanently preserved on Backblaze B2 / permanent CDN
-  const hasPermanentVideo = Boolean(
-    adRecord.mediaUrls?.some((u) => isGenuineVideoUrl(u) && isPermanentMediaUrl(u))
-  );
+  // 2. Fast skip if thumbnails/images are on permanent storage and Meta CDN video stream (if video) is still valid
+  const firstVideo = adRecord.mediaUrls?.find(isGenuineVideoUrl) || null;
+  const hasFreshVideo = Boolean(firstVideo && !isFbCdnUrlExpired(firstVideo));
   const hasPermanentImageMedia = Boolean(
     adRecord.mediaUrls?.some((u) => !isGenuineVideoUrl(u) && isPermanentMediaUrl(u))
   );
-  const hasPermanentThumb = isPermanentMediaUrl(adRecord.thumbnailUrl);
+  const hasValidThumb = Boolean(adRecord.thumbnailUrl && !isFbCdnUrlExpired(adRecord.thumbnailUrl));
   const isVideoAd =
-    adRecord.mediaType === "video" || Boolean(adRecord.mediaUrls?.some(isGenuineVideoUrl));
+    adRecord.mediaType === "video" || Boolean(firstVideo);
 
-  if (hasPermanentThumb && (isVideoAd ? hasPermanentVideo : hasPermanentImageMedia) && !force) {
+  if (hasValidThumb && (isVideoAd ? hasFreshVideo : hasPermanentImageMedia) && !force) {
     const [obs] = await db
       .select({ isActive: adObservations.isActive })
       .from(adObservations)
@@ -104,7 +101,7 @@ export async function refreshSingleAdMedia(
       isActive: isActiveState,
       mediaUrls: adRecord.mediaUrls || [],
       thumbnailUrl: adRecord.thumbnailUrl,
-      message: "Media is permanently preserved in Backblaze B2 storage.",
+      message: "Media is currently fresh and valid.",
     };
   }
 
@@ -206,6 +203,31 @@ export async function refreshSingleAdMedia(
     }
     // Buffer for video element and media elements to mount in the DOM
     await page.waitForTimeout(2000);
+
+    // If a video element is mounted with blob:/empty src and no .mp4 network stream was captured yet,
+    // click the video/play trigger inside the ad dialog/page to prompt Meta CDN .mp4 playback.
+    if (interceptedVideos.length === 0) {
+      const clickedVideo = await page
+        .evaluate(() => {
+          const scope = document.querySelector<HTMLElement>('[role="dialog"]') || document.body;
+          const vid = scope?.querySelector("video") as HTMLVideoElement | null;
+          if (!vid) return false;
+          if (vid.src && vid.src.startsWith("http") && !vid.src.startsWith("blob:")) return false;
+          const playBtn =
+            (vid.closest('div[role="button"]') as HTMLElement | null) ||
+            (vid.parentElement?.querySelector('[role="button"], button, svg') as HTMLElement | null) ||
+            vid;
+          playBtn.click();
+          try {
+            vid.play().catch(() => {});
+          } catch {}
+          return true;
+        })
+        .catch(() => false);
+      if (clickedVideo) {
+        await page.waitForTimeout(2500);
+      }
+    }
 
     // 4. Evaluate page DOM for status and media elements
     const evaluation = await page.evaluate((targetId) => {
@@ -356,7 +378,12 @@ export async function refreshSingleAdMedia(
       const videoEl = targetCard.querySelector("video") as HTMLVideoElement | null;
       const hasVideoElement = Boolean(videoEl);
       const videoPoster = videoEl ? videoEl.getAttribute("poster") : null;
-      const videoSrc = videoEl && videoEl.src && videoEl.src.startsWith("http") && !videoEl.src.startsWith("blob:") ? videoEl.src : null;
+      const sourceEl = videoEl ? (videoEl.querySelector("source[src]") as HTMLSourceElement | null) : null;
+      const rawVideoCandidate = videoEl?.currentSrc || videoEl?.src || sourceEl?.src || null;
+      const videoSrc =
+        rawVideoCandidate && rawVideoCandidate.startsWith("http") && !rawVideoCandidate.startsWith("blob:")
+          ? rawVideoCandidate
+          : null;
 
       return {
         isRateLimited: false,
@@ -436,7 +463,6 @@ export async function refreshSingleAdMedia(
     let finalDiscoveredThumbUrl = consolidated.discoveredThumbnailUrl;
 
     if (isB2Configured()) {
-      const MAX_VIDEO_BYTES = 30 * 1024 * 1024;
       if (finalThumbnailUrl && !isPermanentMediaUrl(finalThumbnailUrl)) {
         try {
           const uploaded = await uploadMediaWithHashing(finalThumbnailUrl, "thumbnails", `${archiveId}_thumb`);
@@ -451,21 +477,17 @@ export async function refreshSingleAdMedia(
           finalMediaUrls.map(async (url, idx) => {
             if (!url || isPermanentMediaUrl(url)) return url;
             const isVid = isGenuineVideoUrl(url);
-            // Preserve B2 storage quota: only upload .mp4 videos for favorited products
-            if (isVid && !adRecord.isFavoriteProduct) {
+            // Never upload .mp4 videos to B2; keep video streams on Meta CDN
+            if (isVid) {
               return url;
             }
             try {
               const uploaded = await uploadMediaWithHashing(
                 url,
-                isVid ? "videos" : "images",
-                `${archiveId}_${idx}`,
-                isVid ? { maxBytes: MAX_VIDEO_BYTES } : undefined
+                "images",
+                `${archiveId}_${idx}`
               );
               if (uploaded?.url) {
-                if (isVid && finalDiscoveredVideoUrl === url) {
-                  finalDiscoveredVideoUrl = uploaded.url;
-                }
                 return uploaded.url;
               }
             } catch {}

@@ -194,6 +194,35 @@ export function getCanonicalMediaSignature(url: string | null | undefined): stri
 }
 
 /**
+ * Deduplicates an ad list strictly by `id` and `adArchiveId` while keeping distinct
+ * ad variations that happen to reuse the same creative thumbnail.
+ */
+export function deduplicateAdsByIdAndArchiveId<
+  T extends {
+    id?: string | null;
+    adArchiveId?: string | null;
+  }
+>(adsList: T[]): T[] {
+  const seenIds = new Set<string>();
+  const seenArchiveIds = new Set<string>();
+  const uniqueList: T[] = [];
+
+  for (const ad of adsList) {
+    if (!ad || !ad.id) continue;
+    if (seenIds.has(ad.id)) continue;
+
+    const archiveId = ad.adArchiveId?.trim();
+    if (archiveId && seenArchiveIds.has(archiveId)) continue;
+
+    seenIds.add(ad.id);
+    if (archiveId) seenArchiveIds.add(archiveId);
+    uniqueList.push(ad);
+  }
+
+  return uniqueList;
+}
+
+/**
  * Deduplicates an ad list by `id`, `adArchiveId`, and canonical media signature
  * without collapsing distinct `/api/spy/b2-media?key=...` assets.
  */
@@ -287,7 +316,9 @@ export function resolveAdMediaDisplayState(
   } = params;
 
   const isVideoExpired = videoUrl ? isFbCdnUrlExpired(videoUrl, 30_000, nowMs) : false;
-  const activeVideo = videoUrl && !isVideoExpired && !videoError ? videoUrl : null;
+  // Keep rendering the real Meta CDN video whenever it is not expired;
+  // fall back to thumbnail/image strictly when no video exists or oe is genuinely expired.
+  const activeVideo = videoUrl && !isVideoExpired ? videoUrl : null;
   const isExpiredVideoBanner = isVideoAd && Boolean(videoUrl) && isVideoExpired;
   const isVideoPlaybackError = isVideoAd && Boolean(videoUrl) && !isVideoExpired && Boolean(videoError);
 

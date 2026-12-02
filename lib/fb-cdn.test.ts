@@ -7,6 +7,7 @@ import {
   getFbCdnExpirationDate,
   getAdMediaExpirationStatus,
   getCanonicalMediaSignature,
+  deduplicateAdsByIdAndArchiveId,
   deduplicateAdsByMedia,
   mergeRefreshedAd,
   resolveAdMediaDisplayState,
@@ -156,7 +157,7 @@ describe("fb-cdn utilities", () => {
     assert.equal(normalState.isVideoPlaybackError, false);
     assert.equal(normalState.needsMediaRefresh, false);
 
-    // Transient browser <video> error on a valid Meta CDN URL must NOT claim CDN expired
+    // Transient browser <video> error on a valid Meta CDN URL keeps video mounted and does NOT claim CDN expired
     const playbackErrState = resolveAdMediaDisplayState({
       isVideoAd: true,
       videoUrl: validMetaVideo,
@@ -164,11 +165,26 @@ describe("fb-cdn utilities", () => {
       videoError: true,
       nowMs,
     });
-    assert.equal(playbackErrState.activeVideo, null);
+    assert.equal(playbackErrState.activeVideo, validMetaVideo);
     assert.equal(playbackErrState.isVideoExpired, false);
     assert.equal(playbackErrState.isExpiredVideoBanner, false);
     assert.equal(playbackErrState.isVideoPlaybackError, true);
     assert.equal(playbackErrState.needsMediaRefresh, false);
+  });
+
+  it("deduplicateAdsByIdAndArchiveId keeps distinct adArchiveIds even when sharing a thumbnail", () => {
+    const sharedThumb = "/api/spy/b2-media?key=thumbnails%2Fshared.webp";
+    const items = [
+      { id: "ad-1", adArchiveId: "111", thumbnailUrl: sharedThumb },
+      { id: "ad-2", adArchiveId: "222", thumbnailUrl: sharedThumb },
+      { id: "ad-3", adArchiveId: "111", thumbnailUrl: sharedThumb },
+      { id: "ad-2", adArchiveId: "222", thumbnailUrl: sharedThumb },
+    ];
+    const kept = deduplicateAdsByIdAndArchiveId(items);
+    assert.deepEqual(
+      kept.map((a) => a.id),
+      ["ad-1", "ad-2"]
+    );
   });
 
   it("shows expired banner only when Meta CDN oe timestamp is genuinely expired", () => {

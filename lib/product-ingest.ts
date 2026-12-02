@@ -22,6 +22,49 @@ import { enhanceProductWithJev } from "@/lib/product-enhancer";
 import { isQStashConfigured, enqueueProductScrape } from "@/lib/qstash";
 import { tasks } from "@trigger.dev/sdk";
 import { broadcastCatalogInflow } from "@/lib/realtime-scan";
+import { deleteByPrefix, invalidateWorkspaceEntities } from "@/lib/cache-service";
+
+/**
+ * Generates lowercase base URLs (no query string, no trailing slash) across
+ * http/https and www/non-www so SPLIT_PART(..., '?', 1) matches use expression indexes.
+ */
+export function buildHostNormalizedBaseVariants(rawUrl: string): string[] {
+  const clean = rawUrl.trim().replace(/\/+$/, "");
+  if (!clean) return [];
+  const variants = new Set<string>([clean.toLowerCase()]);
+  try {
+    const parsed = new URL(clean.match(/^https?:\/\//i) ? clean : `https://${clean}`);
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    const hostNoWww = parsed.hostname.toLowerCase().replace(/^www\./i, "");
+    for (const proto of ["https:", "http:"]) {
+      for (const host of [hostNoWww, `www.${hostNoWww}`]) {
+        variants.add(`${proto}//${host}${basePath}`);
+      }
+    }
+  } catch {}
+  return Array.from(variants);
+}
+
+/**
+ * Builds an indexed Drizzle WHERE predicate linking unlinked ads matching any
+ * protocol, www-prefix, or tracking/variant query parameter form of a product URL.
+ */
+export function buildProductAdLinkWhere(canonicalUrl: string, searchVariants: string[]) {
+  const cleanBaseVariants = buildHostNormalizedBaseVariants(canonicalUrl);
+  const predicates = [];
+  if (searchVariants.length > 0) {
+    predicates.push(inArray(ads.linkUrl, searchVariants));
+  }
+  if (cleanBaseVariants.length > 0) {
+    predicates.push(
+      inArray(
+        sql`LOWER(TRIM(TRAILING '/' FROM SPLIT_PART(${ads.linkUrl}, '?', 1)))`,
+        cleanBaseVariants
+      )
+    );
+  }
+  return predicates.length === 1 ? predicates[0] : or(...predicates);
+}
 
 export function isTriggerDevConfigured(): boolean {
   return Boolean(process.env.TRIGGER_SECRET_KEY);
@@ -287,15 +330,7 @@ export async function linkAndAutoScrapeProduct({
         await db
           .update(ads)
           .set({ productId: prodId, updatedAt: new Date() })
-          .where(
-            and(
-              isNull(ads.productId),
-              or(
-                inArray(ads.linkUrl, searchVariants),
-                sql`LOWER(TRIM(TRAILING '/' FROM SPLIT_PART(${ads.linkUrl}, '?', 1))) = LOWER(${cleanNorm})`
-              )
-            )
-          );
+          .where(and(isNull(ads.productId), buildProductAdLinkWhere(cleanNorm, searchVariants)));
       }
       return { productId: prodId, isNew: false };
     }
@@ -375,15 +410,7 @@ export async function linkAndAutoScrapeProduct({
       await db
         .update(ads)
         .set({ productId: targetProductId, updatedAt: now })
-        .where(
-          and(
-            isNull(ads.productId),
-            or(
-              inArray(ads.linkUrl, searchVariants),
-              sql`LOWER(TRIM(TRAILING '/' FROM SPLIT_PART(${ads.linkUrl}, '?', 1))) = LOWER(${cleanNorm})`
-            )
-          )
-        );
+        .where(and(isNull(ads.productId), buildProductAdLinkWhere(cleanNorm, searchVariants)));
     }
 
     // Insert into PostgreSQL durable queue for background worker (Task 2.1)
@@ -838,21 +865,26 @@ export async function processProductExtraction(
       }
     }
 
-    // Task 3.1: Exact canonical normalized URL equality linking (including query string stripping for UTMs)
+    // Task 3.1: Canonical normalized URL linking (handles protocol, www, UTMs, & variants)
     const cleanNormUrl = normalizedUrl.replace(/\/+$/, "");
+    const searchVariants = generateUrlSearchVariants(normalizedUrl);
     await db
       .update(ads)
-      .set({ productId })
-      .where(
-        and(
-          isNull(ads.productId),
-          or(
-            eq(ads.linkUrl, normalizedUrl),
-            eq(ads.linkUrl, cleanNormUrl),
-            sql`LOWER(TRIM(TRAILING '/' FROM SPLIT_PART(${ads.linkUrl}, '?', 1))) = LOWER(${cleanNormUrl})`
-          )
-        )
-      );
+      .set({ productId, updatedAt: updateTime })
+      .where(and(isNull(ads.productId), buildProductAdLinkWhere(cleanNormUrl, searchVariants)));
+
+    // Invalidate workspace/brand caches so UI sees freshly scraped product & newly linked ads immediately
+    const cacheWorkspaceId = options?.workspaceId || null;
+    if (cacheWorkspaceId) {
+      await Promise.allSettled([
+        invalidateWorkspaceEntities(cacheWorkspaceId, ["products", "spy_ads", "pages", "dashboard:overview"]),
+        deleteByPrefix("cache:spy_ads:"),
+        ...(resolvedPageId ? [deleteByPrefix(`cache:brand:${cacheWorkspaceId}:${resolvedPageId.toLowerCase()}:`)] : []),
+        ...(resolvedDomain ? [deleteByPrefix(`cache:brand:${cacheWorkspaceId}:${resolvedDomain.toLowerCase()}:`)] : []),
+      ]);
+    } else {
+      deleteByPrefix("cache:spy_ads:").catch(() => {});
+    }
 
     // Persist official store logo to brand domains and tracked pages
     const storeLogoUrl = extracted.store_logo_url;

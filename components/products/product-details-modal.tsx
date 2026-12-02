@@ -28,7 +28,7 @@ import { ModalAdGallery } from "./modal/modal-ad-gallery";
 import { ModalEditForm, ModalEditFormHandle } from "./modal/modal-edit-form";
 import { ProductCreativeView } from "./modal/product-creative-modal";
 import { cn } from "@/lib/utils";
-import { getAdMediaExpirationStatus, mergeRefreshedAd, deduplicateAdsByMedia } from "@/lib/fb-cdn";
+import { getAdMediaExpirationStatus, mergeRefreshedAd, deduplicateAdsByIdAndArchiveId } from "@/lib/fb-cdn";
 import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 import { requestProductAdVerification, applyVerifiedCountsToProduct } from "@/lib/product-verify-client";
 
@@ -74,7 +74,10 @@ export function ProductDetailsModal({
   const editFormRef = useRef<ModalEditFormHandle>(null);
   const carouselSwitchRequestIdRef = useRef(0);
   const [linkedAds, setLinkedAds] = useState<Ad[]>([]);
+  const [linkedAdsTotal, setLinkedAdsTotal] = useState(0);
+  const [linkedAdsPage, setLinkedAdsPage] = useState(1);
   const [loadingAds, setLoadingAds] = useState(false);
+  const [loadingMoreAds, setLoadingMoreAds] = useState(false);
   const [network, setNetwork] = useState<any>(null);
   const [loadingNetwork, setLoadingNetwork] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -90,12 +93,14 @@ export function ProductDetailsModal({
     async (targetAd: Ad, options?: { force?: boolean; notifyOnFailure?: boolean }) => {
       if (!targetAd?.id) return;
       const force = Boolean(options?.force);
+      const vidKey = targetAd.mediaUrls?.find((u) => u.includes(".mp4") || u.includes("fbcdn.net/o1/v/")) || "none";
+      const throttleKey = `${targetAd.id}:${vidKey}`;
       if (!force) {
-        const lastAttempt = autoRefreshTimestampsRef.current.get(targetAd.id) || 0;
-        if (Date.now() - lastAttempt < 60_000) {
+        const lastAttempt = autoRefreshTimestampsRef.current.get(throttleKey) || 0;
+        if (Date.now() - lastAttempt < 5 * 60_000) {
           return;
         }
-        autoRefreshTimestampsRef.current.set(targetAd.id, Date.now());
+        autoRefreshTimestampsRef.current.set(throttleKey, Date.now());
       }
       setIsRefreshingLightboxAd(true);
       try {
@@ -150,10 +155,10 @@ export function ProductDetailsModal({
     setActiveLightboxIndex(idx >= 0 ? idx : 0);
     setLightboxAd(ad);
 
-    // Auto-refresh when modal is opened AND media CDN link is expired or missing
+    // Auto-refresh once (non-forced) when modal is opened AND media CDN link is expired or missing
     const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(ad);
     if ((isExpired || isMissingMedia) && !isRefreshingLightboxAd) {
-      void runLightboxAdRefresh(ad, { force: isMissingMedia, notifyOnFailure: true });
+      void runLightboxAdRefresh(ad, { force: false, notifyOnFailure: false });
     }
   };
 
@@ -166,36 +171,54 @@ export function ProductDetailsModal({
 
       const { isExpired, isMissingMedia } = getAdMediaExpirationStatus(nextAd);
       if ((isExpired || isMissingMedia) && !isRefreshingLightboxAd) {
-        void runLightboxAdRefresh(nextAd, { force: isMissingMedia, notifyOnFailure: true });
+        void runLightboxAdRefresh(nextAd, { force: false, notifyOnFailure: false });
       }
     }
   };
 
-  const fetchLinkedAds = useCallback(async (productId: string, forceRefresh = true) => {
-    setLoadingAds(true);
-    try {
-      const qs = new URLSearchParams({
-        productId,
-        limit: "100",
-        includeMedia: "true",
-      });
-      if (forceRefresh) {
-        qs.set("_t", Date.now().toString());
+  const fetchLinkedAds = useCallback(
+    async (productId: string, forceRefresh = true, page = 1, append = false) => {
+      if (append) {
+        setLoadingMoreAds(true);
+      } else {
+        setLoadingAds(true);
       }
-      const res = await fetch(`/api/spy/ads?${qs.toString()}`, {
-        cache: forceRefresh ? "no-store" : "default",
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const rawAds: Ad[] = data.ads || data.items || [];
-        setLinkedAds(deduplicateAdsByMedia(rawAds));
+      try {
+        const qs = new URLSearchParams({
+          productId,
+          page: String(page),
+          limit: "100",
+          sortBy: "created_at",
+          sortOrder: "desc",
+          includeMedia: "true",
+        });
+        if (forceRefresh) {
+          qs.set("_t", Date.now().toString());
+        }
+        const res = await fetch(`/api/spy/ads?${qs.toString()}`, {
+          cache: forceRefresh ? "no-store" : "default",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const rawAds: Ad[] = data.ads || data.items || [];
+          const total = typeof data.pagination?.total === "number" ? data.pagination.total : rawAds.length;
+          setLinkedAdsTotal(total);
+          setLinkedAdsPage(page);
+          setLinkedAds((prev) =>
+            append
+              ? deduplicateAdsByIdAndArchiveId([...prev, ...rawAds])
+              : deduplicateAdsByIdAndArchiveId(rawAds)
+          );
+        }
+      } catch (err) {
+        console.error("Failed to fetch linked ads:", err);
+      } finally {
+        setLoadingAds(false);
+        setLoadingMoreAds(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch linked ads:", err);
-    } finally {
-      setLoadingAds(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const fetchNetworkIntelligence = useCallback(async (productId: string) => {
     setLoadingNetwork(true);
@@ -644,6 +667,13 @@ export function ProductDetailsModal({
                           onQueueVerify={handleQueueVerify}
                           isQueueingVerify={isQueueingVerify}
                           onOpenLightbox={handleOpenAdPreview}
+                          pagination={{
+                            total: linkedAdsTotal,
+                            hasMore: linkedAdsTotal > linkedAds.length,
+                            isLoadingMore: loadingMoreAds,
+                            onLoadMore: () =>
+                              fetchLinkedAds(currentProduct.id, true, linkedAdsPage + 1, true),
+                          }}
                         />
                       </div>
                     )}

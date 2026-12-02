@@ -261,9 +261,16 @@ export async function handleBatchIngest(req: Request | NextRequest) {
           );
         }
 
-        const alreadyLinkedProductId = adArchiveToProductId.get(ad.adArchiveId) || urlMatcher.getProductId(ad.linkUrl);
-        if (adUuid && !alreadyLinkedProductId && ad.linkUrl && isProductAutoScrapeCandidate(ad.linkUrl, ad.ctaText)) {
-          const normKey = normalizeProductUrl(ad.linkUrl) || ad.linkUrl;
+        const alreadyLinkedProductId =
+          adArchiveToProductId.get(ad.adArchiveId) ||
+          urlMatcher.getProductId(ad.linkUrl) ||
+          (ad.secondaryProductUrls?.map((u) => urlMatcher.getProductId(u)).find(Boolean) ?? null);
+        const candidateProductUrl =
+          ad.linkUrl && isProductAutoScrapeCandidate(ad.linkUrl, ad.ctaText)
+            ? ad.linkUrl
+            : ad.secondaryProductUrls?.find((u) => isProductAutoScrapeCandidate(u, ad.ctaText)) || null;
+        if (adUuid && !alreadyLinkedProductId && candidateProductUrl) {
+          const normKey = normalizeProductUrl(candidateProductUrl) || candidateProductUrl;
           if (resolvedUnmatchedUrls.has(normKey)) {
             const cachedProdId = resolvedUnmatchedUrls.get(normKey);
             if (cachedProdId) {
@@ -277,7 +284,7 @@ export async function handleBatchIngest(req: Request | NextRequest) {
             try {
               const prodRes = await linkAndAutoScrapeProduct({
                 adId: adUuid,
-                linkUrl: ad.linkUrl,
+                linkUrl: candidateProductUrl,
                 pageId: ad.pageId || pageId,
                 adCopy: ad.caption,
                 workspaceId: pageRecord.workspaceId,

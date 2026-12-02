@@ -171,10 +171,8 @@ export function consolidateRefreshedMedia(
     existingMediaType === "video" || hasVideoElement || existingVideos.length > 0;
 
   if (discoveredVideoUrl) {
-    const primaryVideoUrl =
-      existingPermanentVideos.length > 0 && !isPermanentMediaUrl(discoveredVideoUrl)
-        ? existingPermanentVideos[0]
-        : discoveredVideoUrl;
+    // Always adopt the freshly discovered Meta CDN video (never lock onto legacy B2 .mp4 URLs)
+    const primaryVideoUrl = discoveredVideoUrl;
     const preservedNonVideos = originalMediaUrls.filter(
       (u) => u !== primaryVideoUrl && !u.includes(".mp4") && !isGenuineVideoUrl(u)
     );
@@ -197,10 +195,7 @@ export function consolidateRefreshedMedia(
     updatedMediaUrls = originalMediaUrls;
   }
 
-  const effectiveDiscoveredVideo =
-    discoveredVideoUrl && existingPermanentVideos.length > 0 && !isPermanentMediaUrl(discoveredVideoUrl)
-      ? existingPermanentVideos[0]
-      : discoveredVideoUrl;
+  const effectiveDiscoveredVideo = discoveredVideoUrl;
 
   const videoRefreshed = Boolean(
     effectiveDiscoveredVideo && effectiveDiscoveredVideo !== originalMediaUrls[0]
