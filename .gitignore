@@ -1,4 +1,5 @@
 config.bat
 node_modules
+Chrome extension/images/
 .cache/
 *.jsonl

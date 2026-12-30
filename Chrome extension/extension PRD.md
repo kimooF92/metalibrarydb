@@ -52,7 +52,7 @@ When a team member browses the **Meta Ad Library** (`facebook.com/ads/library/*`
 
 The extension adopts a **warm, high-contrast editorial SaaS aesthetic** modeled directly on the **AdCairn** reference screenshots: soft cream/stone surfaces, crisp white elevated cards with subtle hairline borders, bold dark-charcoal primary CTAs, and semantic status pills.
 
-[Summary reference](images/image.png) · [Ads reference](images/image%20(6).png) · [Download reference](images/image%20(7).png) · [Card badges](images/badges.png) · [Screenshot analysis](competitor-alignment.md)
+[Screenshot analysis](competitor-alignment.md)
 
 ### 3.1 Color System & Design Tokens (Light & Dark Mode)
 
@@ -124,7 +124,7 @@ The extension adopts a **warm, high-contrast editorial SaaS aesthetic** modeled 
   - **Settings:** Grouped form cards for Backend URL, Auth status + `"Lock / Sign Out"` button, Winner/Scaling/Testing day thresholds, and DOM overlay toggle switch.
 
 ### 3.5 Meta Ad Library DOM Overlay Design
-Follow the [card screenshot](images/badges.png) and [badge specification](uiux.md#library-card-badges). Outline each matched card in its status color. Place status, duration, Download and Save together above Meta’s native header. Put destination and format chips on the second row. Keep the creative and native controls unobstructed.
+Follow the [badge specification](uiux.md#library-card-badges). Outline each matched card in its status color. Place status, duration, Download and Save together above Meta’s native header. Put destination and format chips on the second row. Keep the creative and native controls unobstructed.
 
 ---
 

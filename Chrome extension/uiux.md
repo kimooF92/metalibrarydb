@@ -81,7 +81,7 @@ Apply one rule in this order across every surface. Winner if days ≥25 **or** c
 
 ## Library card badges
 
-[Reference screenshot](images/badges.png) · Phase 4, M3.2
+Phase 4, M3.2
 
 ```text
   [● Winner · 304 days] [↓ Download (3)] [☆]

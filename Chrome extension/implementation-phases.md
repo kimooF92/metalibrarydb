@@ -28,7 +28,7 @@ All browser files, tests, documentation and build output belong in `Chrome exten
 
 **Complete for the offline preview.** TypeScript and the unpacked Chromium smoke test passed. All five tabs fit the four target widths in both themes. The test covers tab switching during demo progress, cancellation, bookmark persistence, filtering, sorting, download counts and threshold validation. TestSprite was unavailable.
 
-Keep the existing five tabs. Use [the original preview](images/preview01.png) to compare density at 340 px. This phase is independent of admin credentials and cloud access.
+Keep the existing five tabs. Compare density at 340 px against the agreed preview design. This phase is independent of admin credentials and cloud access.
 
 | Surface | Acceptance criteria |
 | --- | --- |

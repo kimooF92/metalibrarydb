@@ -50,13 +50,13 @@ Expect six unique ads, two per class, three videos and three images. Winners + S
 
 ## Screenshot acceptance checks
 
-1. Reproduce the [format example](images/image%20(2).png) with eight videos split 3/3/2 and seven images split 4/2/1. Expect 15 unique ads and 7/5/3 status totals. Choose Image × Winner and verify exactly four IDs. Change thresholds and verify the matrix and filters agree again.
+1. Reproduce the format matrix with eight videos split 3/3/2 and seven images split 4/2/1. Expect 15 unique ads and 7/5/3 status totals. Choose Image × Winner and verify exactly four IDs. Change thresholds and verify the matrix and filters agree again.
 2. Give fourteen ads the same website domain and one a Messenger link. Use five variants of one product URL differing only by tracking tags. Expect one five-ad row. Keep two different product IDs separate. Replace Messenger with a missing link and verify Unknown instead of Website.
 3. Add a carousel containing one image and one video. Expect one additional ad, two downloadable files and one Excel row. Do not infer Catalog. Test duplicate IDs across cursor pages and verify no additional backend traffic from filtering.
 
 ## Phase 4 card checks
 
-1. Recreate the [three French cards](images/badges.png) in an isolated DOM fixture with synthetic scan results. Expect a 304-day Messenger video with three eligible assets and 40- and 71-day website videos with one each. Verify three green outlines, three correct destination chips, one Download (3) and two Download controls. Keep Catalog hidden without evidence.
+1. Recreate three French cards in an isolated DOM fixture with synthetic scan results. Expect a 304-day Messenger video with three eligible assets and 40- and 71-day website videos with one each. Verify three green outlines, three correct destination chips, one Download (3) and two Download controls. Keep Catalog hidden without evidence.
 2. Add Scaling, Testing, copy-based Winner, unknown duration, no-media, unmatched and ambiguous cards. Verify identical panel and card statuses. Test a carousel with three files and one ad ID. Changing thresholds must update already mounted cards.
 3. Exercise keyboard access, narrow columns, zoom, nested card links and native menus. Clicking a download must resolve only that card’s allowed assets. With M4.2, save twice across panel and card and check both states agree.
 4. Scroll through 500 cards, reuse a node for a new ID, then toggle overlays, navigate and lock. Assert no duplicate or stale headers, leftover outlines, blocked native controls, new scan jobs or network traffic from scrolling.
