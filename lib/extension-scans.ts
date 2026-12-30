@@ -33,7 +33,7 @@ export async function scanPointers(context:ScanContext) {
   return { activeScanId,cachedScan,scansAvailable:!!getApifyTokens()[0] };
 }
 
-const maxTokenAttempts = 4;
+const maxTokenAttempts = 8;
 const tokenCanFailover = (reason:string) => reason === "rate_limited" ||
   /^provider_rejected_(401|402|403)$/.test(reason);
 
