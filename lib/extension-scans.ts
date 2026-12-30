@@ -34,16 +34,18 @@ export async function scanPointers(context:ScanContext) {
 }
 
 const maxTokenAttempts = 8;
+const launchDeadlineMs = 40_000;
+const providerTimeoutMs = 12_000;
 const tokenCanFailover = (reason:string) => reason === "rate_limited" ||
   /^provider_rejected_(401|402|403)$/.test(reason);
 
-async function provider(path:string, method = "GET", body?:object, tokenIndex = 0) {
+async function provider(path:string, method = "GET", body?:object, tokenIndex = 0, timeoutMs = providerTimeoutMs) {
   const token = getApifyTokens().slice(0,maxTokenAttempts)[tokenIndex];
   if (!token) throw Error("cloud_unavailable");
   const response = await fetch("https://api.apify.com/v2/"+path, {
     method, body:body ? JSON.stringify(body) : undefined, redirect:"error", cache:"no-store",
     headers:{ Authorization:"Bearer "+token, "Content-Type":"application/json" },
-    signal:AbortSignal.timeout(12000),
+    signal:AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw Error(response.status === 429 ? "rate_limited" :
     response.status >= 400 && response.status < 500 ? `provider_rejected_${response.status}` : "cloud_unavailable");
@@ -69,10 +71,13 @@ async function provider(path:string, method = "GET", body?:object, tokenIndex = 
 
 async function launchActor(path:string, body:object) {
   const attempts = Math.min(getApifyTokens().length,maxTokenAttempts);
+  const deadline = Date.now()+launchDeadlineMs;
   let lastError:unknown;
   for (let tokenIndex=0; tokenIndex<attempts; tokenIndex++) {
+    const remaining = deadline-Date.now();
+    if (remaining <= 0) break;
     try {
-      return {data:await provider(path,"POST",body,tokenIndex),tokenIndex};
+      return {data:await provider(path,"POST",body,tokenIndex,Math.min(providerTimeoutMs,remaining)),tokenIndex};
     } catch (error) {
       lastError = error;
       const reason = error instanceof Error ? error.message : "";

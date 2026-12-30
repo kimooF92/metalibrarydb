@@ -98,7 +98,8 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         lastScan.current=cachedScan.scanId; void run("poll",cachedScan.scanId);
       }}>Load cached scan · {cachedScan.totalAds} ads · {new Date(cachedScan.capturedAt).toLocaleString()}</button>}
       {running ? <>
-        <p role="status">{job.cancelRequested ? "Cancelling" : job.status === "queued" ? "Queued" :
+        <p role="status">{job.cancelRequested ? "Cancelling" : job.status === "queued"
+          ? elapsed >= 20 ? "Waiting for Apify to confirm launch" : "Queued" :
           job.phase === "ingesting" ? "Processing results" : "Scanning via Apify"} · {elapsed}s</p>
         {!job.cancelRequested && job.status !== "queued" && job.phase !== "ingesting" &&
           <button disabled={busy} onClick={()=>void run("cancel",job.scanId)}>Cancel scan for this workspace</button>}
