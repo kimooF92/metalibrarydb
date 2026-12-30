@@ -5,6 +5,7 @@ import { Research, type Ad as ResearchAd } from "./research";
 type Snapshot = { totalAds:number; capturedAt:string; coverage:"full"|"capped" };
 export type Pointers = { activeScanId?:string; cachedScan?:Snapshot & {scanId:string}; scansAvailable?:boolean };
 type Job = {scanId:string; status:string; startedAt:string; phase?:string; result?:Snapshot;
+  preview?:Pick<ResearchAd,"adArchiveId"|"captionPrefix"|"mediaType">[]; captureLimit?:number;
   cancelRequested?:boolean; error?:string; items?:ResearchAd[]; nextCursor?:number|null; retry?:number};
 type Props = Pointers & {workspaceId:string; pageId:string; country:string; tabId?:number; onLock:()=>void};
 declare const chrome: {runtime:{sendMessage(message:object):Promise<Job>}};
@@ -91,6 +92,8 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
   },[running,job?.startedAt]);
 
   const cached = cachedScan && !snapshot && !running && !issue;
+  const preview = job?.preview ?? [];
+  const cap = job?.captureLimit ?? 100;
   return <>
     <section className="cloud">
       <h2>Apify · {country} · Active ads</h2>
@@ -101,6 +104,9 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         <p role="status">{job.cancelRequested ? "Cancelling" : job.status === "queued"
           ? elapsed >= 20 ? "Waiting for Apify to confirm launch" : "Queued" :
           job.phase === "ingesting" ? "Processing results" : "Scanning via Apify"} · {elapsed}s</p>
+        <progress aria-label="Ads captured toward the scan limit" max={cap}
+          value={preview.length || undefined} style={{width:"100%"}}/>
+        <small role="status">{preview.length} ads captured · {cap} ad limit</small>
         {!job.cancelRequested && job.status !== "queued" && job.phase !== "ingesting" &&
           <button disabled={busy} onClick={()=>void run("cancel",job.scanId)}>Cancel scan for this workspace</button>}
       </> : <>
@@ -120,6 +126,14 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         <button disabled={busy} onClick={()=>void run("poll",lastScan.current)}>Reconnect</button>}
       {snapshot && (running || issue || job?.status==="failed") && <small>Showing previous results</small>}
     </section>
+    {preview.length > 0 && job?.status !== "succeeded" && <section className="cloud">
+      <h2>{running ? "Ads captured so far" : "Partial scan results"}</h2>
+      <ul className="scan-preview">{preview.map(ad=><li key={ad.adArchiveId}>
+        <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">
+          {ad.mediaType} · {ad.adArchiveId}</a>
+        {ad.captionPrefix && <p dir="auto">{ad.captionPrefix}</p>}
+      </li>)}</ul>
+    </section>}
     {snapshot && <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage}
       capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>}
   </>;

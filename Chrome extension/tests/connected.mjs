@@ -38,6 +38,11 @@ try {
         return Response.json(summary);
       }
       if (target.pathname.endsWith("/cancel")) return Response.json({...summary,status:"cancelled"});
+      if (target.pathname.endsWith(scanId) && !globalThis.previewShown) {
+        globalThis.previewShown = true;
+        return Response.json({...summary,captureLimit:100,preview:[
+          {adArchiveId:"123",captionPrefix:"First ad arrived",mediaType:"video"}]});
+      }
       if (target.pathname.endsWith(scanId)) return Response.json({...summary,status:"succeeded",
         result:{totalAds:2,coverage:"full",capturedAt:new Date().toISOString()}});
       if (target.pathname.endsWith("/ads")) return Response.json({items:[
@@ -96,7 +101,10 @@ try {
   await button("Cancel scan for this workspace").click();
   await wait("Scan cancelled.");
   await button("Start Apify scan").click();
+  await wait("First ad arrived");
+  assert.equal(await panel.getByRole("progressbar").getAttribute("value"),"1");
   await wait("Winner fixture");
+  assert.equal(await panel.getByRole("progressbar").count(),0);
   const badges = meta.locator(".mbr-library-badge");
   await badges.nth(1).waitFor();
   assert.deepEqual(await badges.locator("strong").allTextContents(),["Winner · 4 days","Scaling · 11 days"]);

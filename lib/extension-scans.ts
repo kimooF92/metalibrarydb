@@ -6,9 +6,11 @@ import { isFbCdnUrlExpired, isGenuineVideoUrl } from "./fb-cdn";
 
 export type ScanContext = { workspaceId:string; pageId:string; country:string };
 type State = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+type PreviewAd = {adArchiveId:string; captionPrefix:string; mediaType:string};
 type Job = ScanContext & {
   scanId:string; status:State; startedAt:string; secret:string; run?:string;
   phase:"actor" | "ingesting"; tokenIndex?:number; error?:string; cancelRequested?:boolean;
+  preview?:PreviewAd[]; datasetOffset?:number;
   result?: { totalAds:number; capturedAt:string; expiresAt:string; coverage:"full"|"capped" };
 };
 const ttl = 86400;
@@ -21,6 +23,7 @@ const active = (job:Job) => job.status === "queued" || job.status === "running";
 const summary = (job:Job) => ({
   scanId:job.scanId, status:job.status, phase:job.phase, startedAt:job.startedAt,
   retryAfterMs:4000, error:job.error, result:job.result, cancelRequested:job.cancelRequested,
+  preview:job.preview, captureLimit:limit,
 });
 const providerId = /^[a-zA-Z0-9_-]{1,100}$/;
 
@@ -233,6 +236,25 @@ function destination(raw: unknown) {
   return path.length > 400 ? unknown : {destinationKind:"website",landingPath:path,landingDomain:host};
 }
 
+async function readLiveBatch(job:Job, datasetId:string) {
+  const offset = job.datasetOffset ?? 0;
+  if (offset >= limit || !providerId.test(datasetId)) return false;
+  const redis = getRedis()!;
+  if (!await redis.set(key(job.scanId)+":preview-check","1",{nx:true,ex:8})) return false;
+  const size = Math.min(chunk,limit-offset);
+  // Count raw rows so empty, duplicate and unrelated ads still advance the dataset cursor.
+  const path = "datasets/"+datasetId+"/items?offset="+offset+"&limit="+size;
+  const rows = await provider(path,"GET",undefined,job.tokenIndex ?? 0);
+  if (!Array.isArray(rows) || !rows.length || rows.length > size) return false;
+  const ads = new Map((job.preview ?? []).map(ad=>[ad.adArchiveId,ad]));
+  for (const {adArchiveId,captionPrefix,mediaType} of normalizeScan(rows,job.pageId,Date.now())) {
+    ads.set(adArchiveId,{adArchiveId,captionPrefix:captionPrefix.slice(0,120),mediaType});
+  }
+  job.datasetOffset = offset+rows.length;
+  job.preview = [...ads.values()];
+  return true;
+}
+
 export async function inspectScan(id:string, workspace:string, action:string, query:URLSearchParams, proof?:string, callbackRun?:string) {
   const redis = getRedis();
   if (!redis) return reply({error:"cloud_unavailable"},503);
@@ -304,6 +326,7 @@ export async function inspectScan(id:string, workspace:string, action:string, qu
           }
           if (ads.length) await pages.exec();
           job.status = "succeeded";
+          delete job.preview;
           job.result = { totalAds:ads.length, capturedAt:new Date(captured).toISOString(),
             expiresAt:new Date(Date.now()+ttl*1000).toISOString(), coverage:items.length>=limit ? "capped":"full" };
         }
@@ -312,7 +335,9 @@ export async function inspectScan(id:string, workspace:string, action:string, qu
         job.status = "failed"; job.error = data.status === "FAILED" ? "actor_failed" : "timeout";
       } else {
         job.status = "running";
-        if (abort || callback) await redis.set(key(id),job,{ex:ttl});
+        const updated = action === "status" && data.status === "RUNNING" && data.defaultDatasetId &&
+          await readLiveBatch(job,data.defaultDatasetId).catch(()=>false);
+        if (updated || abort || callback) await redis.set(key(id),job,{ex:ttl});
       }
     }
     if (!active(job)) await finish(job);

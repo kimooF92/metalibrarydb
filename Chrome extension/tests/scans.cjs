@@ -72,6 +72,13 @@ global.fetch = async (uri,options) => {
   }
   assert.equal(options.headers.Authorization,"Bearer apify_api_fixture6");
   if(target.pathname.includes("datasets")){
+    if (target.searchParams.has("offset")) {
+      assert.equal(target.searchParams.get("limit"),"25");
+      const row = {pageId,adArchiveId:"1",caption:"Live fixture"};
+      if (target.searchParams.get("offset")==="0") return Response.json([row,row,{...row,pageId:"99999"}]);
+      assert.equal(target.searchParams.get("offset"),"3");
+      return Response.json([row,{...row,adArchiveId:"2"}]);
+    }
     const items = Array.from({length:28},(_,i)=>({pageId,adArchiveId:String(i+1),caption:"x".repeat(500),
       isActive:true,startDate:"2026-01-01",duplicationCount:2}));
     items[0].linkUrl = "https://shop.example/products/same?utm_source=meta&variant=8";
@@ -106,6 +113,11 @@ async function run(){
   assert.equal((await start(true,key)).status,409);
   assert.equal((await read(id,"",crypto.randomUUID())).status,404);
   const callback = target=>webhook.POST(new Request(target,{method:"POST",body:JSON.stringify({resource:{id:"run1"}})}));
+  outcome="RUNNING";
+  assert.deepEqual((await (await read(id)).json()).preview.map(ad=>ad.adArchiveId),["1"]);
+  store.delete("ext:v1:job:"+id+":preview-check"); // Simulate expiry between polls.
+  assert.deepEqual((await (await read(id)).json()).preview.map(ad=>ad.adArchiveId),["1","2"]);
+  outcome="SUCCEEDED";
   assert.equal((await callback(hook.replace(/proof=.*/,"proof="+crypto.randomUUID()))).status,404);
   assert.equal((await (await callback(hook)).json()).result.totalAds,28);
   assert.equal((await callback(hook)).status,200);

@@ -21,4 +21,7 @@
 .research-actions .link { margin-left:0 }
 .research-actions select { max-width:110px; padding:4px }
 .research-filters label { gap:6px }
+.scan-preview { list-style:none; padding:0; max-height:42vh; overflow:auto }
+.scan-preview li { padding:6px 0; overflow-wrap:anywhere }
+.scan-preview p { margin:3px 0 }
 
