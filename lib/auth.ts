@@ -85,7 +85,8 @@ async function createHmacSignature(data: string, secret: string): Promise<string
  */
 export async function createSessionToken(
   expiresInSeconds: number = SESSION_DURATION_SECONDS,
-  role: UserRole = "admin"
+  role: UserRole = "admin",
+  audience: "web" | "extension" = "web"
 ): Promise<string> {
   const secret = getAuthSecret();
   const now = Math.floor(Date.now() / 1000);
@@ -101,14 +102,19 @@ export async function createSessionToken(
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 
-  const signature = await createHmacSignature(encodedPayload, secret);
+  const signature = await createHmacSignature(
+    audience === "extension" ? "extension:" + encodedPayload : encodedPayload, secret
+  );
   return `${encodedPayload}.${signature}`;
 }
 
 /**
  * Verifies a session token string. Returns payload if valid, or null if invalid or expired.
  */
-export async function verifySessionToken(token: string | undefined | null): Promise<SessionPayload | null> {
+export async function verifySessionToken(
+  token: string | undefined | null,
+  audience: "web" | "extension" = "web"
+): Promise<SessionPayload | null> {
   if (!token || typeof token !== "string") return null;
 
   const parts = token.split(".");
@@ -118,7 +124,9 @@ export async function verifySessionToken(token: string | undefined | null): Prom
   const secret = getAuthSecret();
 
   try {
-    const expectedSignature = await createHmacSignature(encodedPayload, secret);
+    const expectedSignature = await createHmacSignature(
+      audience === "extension" ? "extension:" + encodedPayload : encodedPayload, secret
+    );
     if (!timingSafeEqual(signature, expectedSignature)) {
       return null;
     }

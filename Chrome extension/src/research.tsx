@@ -1,0 +1,205 @@
+import { useEffect, useMemo, useState } from "react";
+
+export type Ad = {
+  adArchiveId:string; captionPrefix:string; pageName:string|null; daysRunning:number|null;
+  copiesCount:number|null; mediaType:string; startDate?:string|null; destinationKind?:string;
+  landingPath?:string|null; landingDomain?:string|null; assets?:{kind:string;index:number}[];
+};
+type Scope = {workspaceId:string; scanId:string; pageId:string; country:string; tabId?:number};
+type Props = {ads:Ad[]; capturedAt:string; coverage:string; scope:Scope; onLock:()=>void};
+type Port = {
+  postMessage(value:object):void; disconnect():void;
+  onMessage:{addListener(fn:(value:{type:string;adId:string;asset:number;requestId:number})=>void):void};
+  onDisconnect:{addListener(fn:()=>void):void};
+};
+declare const chrome: {
+  runtime:{sendMessage(message:object):Promise<{error?:string}>;lastError?:unknown};
+  tabs:{connect(tabId:number, options:{name:string;frameId:number}):Port};
+};
+
+const statuses = ["Winners","Scaling","Testing","Unknown"];
+const formats = ["video","image","carousel","unknown"];
+const destinations = {website:"Website",messenger:"Messenger",other:"Other",unknown:"Unknown"};
+const capitalize = (text:string) => text.charAt(0).toUpperCase()+text.slice(1);
+
+function classify(ad:Ad) {
+  if ((ad.daysRunning ?? 0) >= 25 || (ad.copiesCount ?? 0) >= 2) return "Winners";
+  if (ad.daysRunning == null) return "Unknown";
+  return ad.daysRunning >= 10 ? "Scaling" : "Testing";
+}
+
+function statusText(ad:Ad) {
+  const status = classify(ad);
+  return (status === "Winners" ? "Winner" : status) +
+    (ad.daysRunning == null ? "" : " · "+ad.daysRunning+" days");
+}
+
+function tally(ads:Ad[], field:"landingPath"|"landingDomain") {
+  const counts = new Map<string,number>();
+  for (const ad of ads) {
+    const value = ad[field];
+    if (value) counts.set(value,(counts.get(value) ?? 0)+1);
+  }
+  return [...counts].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0]));
+}
+
+async function download(scope:Scope, ad:Ad, asset:number, onLock:()=>void) {
+  try {
+    if (!ad.assets?.some(file=>file.index === asset)) return {error:"unavailable"};
+    const result = await chrome.runtime.sendMessage({
+      type:"download",workspaceId:scope.workspaceId,scanId:scope.scanId,adArchiveId:ad.adArchiveId,asset,
+    });
+    if (result.error === "locked") onLock();
+    return result;
+  } catch { return {error:"unavailable"}; }
+}
+
+function useBadges({ads,scope,onLock}:Props, enabled:boolean) {
+  const {tabId,pageId,country,workspaceId,scanId} = scope;
+  useEffect(()=>{
+    if (!enabled || tabId == null) return;
+    let port:Port;
+    let connected = true;
+    try {
+      port = chrome.tabs.connect(tabId,{name:"mbr-library",frameId:0});
+    } catch { return; }
+    port.onDisconnect.addListener(()=>{void chrome.runtime.lastError; connected = false;});
+    port.onMessage.addListener(async message=>{
+      const ad = ads.find(item=>item.adArchiveId === message.adId);
+      if (!connected || message.type !== "download" || !ad) return;
+      const result = await download({workspaceId,scanId,pageId,country},ad,message.asset,onLock);
+      if (connected) port.postMessage({type:"download-result",requestId:message.requestId,error:result.error});
+    });
+    port.postMessage({type:"badges",context:{pageId,country},ads:ads.map(ad=>({
+      id:ad.adArchiveId,status:classify(ad),statusText:statusText(ad),
+      reason:classify(ad) === "Winners" && (ad.daysRunning ?? 0) < 25 ? "Winner by copies: "+ad.copiesCount : "",
+      destination:ad.destinationKind === "website" ? "Website" : ad.destinationKind === "messenger" ? "Messenger" : "",
+      format:ad.mediaType === "unknown" ? "" : capitalize(ad.mediaType),
+      assets:(ad.assets ?? []).map(asset=>asset.kind),
+    }))});
+    return ()=>{connected=false;port.disconnect();};
+  },[enabled,tabId,pageId,country,workspaceId,scanId,ads,onLock]);
+}
+
+function AdRow({ad,scope,onLock}:{ad:Ad;scope:Scope;onLock:()=>void}) {
+  const [asset,setAsset] = useState(0);
+  const [state,setState] = useState("");
+  const [busy,setBusy] = useState(false);
+  return <article>
+    <div className="copy">
+      <small>{[ad.mediaType,ad.landingDomain ?? (ad.destinationKind === "messenger" ? "Messenger" : "")].filter(Boolean).join(" · ")}</small>
+      <b className="research-caption" dir="auto">{ad.captionPrefix || "No ad text"}</b>
+      <p><span className={classify(ad)}>{statusText(ad)}</span>
+        {(ad.copiesCount ?? 0) > 1 && " · "+ad.copiesCount+" copies"}</p>
+      <div className="research-actions">
+        <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">Open ad ↗</a>
+        {(ad.assets?.length ?? 0) > 1 && <select aria-label="Creative file" value={asset} onChange={e=>setAsset(Number(e.target.value))}>
+          {ad.assets?.map(file=><option key={file.index} value={file.index}>{file.kind} {file.index+1}</option>)}
+        </select>}
+        {!!ad.assets?.length && <button className="link" disabled={busy} onClick={async ()=>{
+          setBusy(true);
+          setState("");
+          const result = await download(scope,ad,asset,onLock);
+          setState(result.error === "expired" ? "Media expired. Run a fresh scan." :
+            result.error ? "Download unavailable" : "Download started");
+          setBusy(false);
+        }}>Download</button>}
+      </div>
+      {state && <small role="status">{state}</small>}
+    </div>
+  </article>;
+}
+
+export function Research(props: Props) {
+  const {ads,scope,capturedAt,coverage,onLock} = props;
+  const [status,setStatus] = useState("");
+  const [format,setFormat] = useState("");
+  const [destination,setDestination] = useState("");
+  const [sort,setSort] = useState("days");
+  const [path,setPath] = useState("");
+  const [domain,setDomain] = useState("");
+  const [allPages,setAllPages] = useState(false);
+  const [enabled,setEnabled] = useState(()=>localStorage.getItem("libraryBadges") !== "off");
+  useBadges(props,enabled);
+  const visible = useMemo(()=>ads.filter(ad=>
+    (!status || classify(ad) === status) &&
+    (!format || ad.mediaType === format) &&
+    (!destination || (ad.destinationKind ?? "unknown") === destination) &&
+    (!path || ad.landingPath === path) &&
+    (!domain || ad.landingDomain === domain)
+  ).sort((a,b)=>{
+    const order = sort === "copies" ? (b.copiesCount ?? -1)-(a.copiesCount ?? -1)
+      : sort === "newest" ? (b.startDate || "").localeCompare(a.startDate || "")
+      : (b.daysRunning ?? -1)-(a.daysRunning ?? -1);
+    return order || a.adArchiveId.localeCompare(b.adArchiveId);
+  }),[ads,status,format,destination,path,domain,sort]);
+  const pages = tally(ads,"landingPath");
+  const domains = tally(ads,"landingDomain");
+  const counts = Object.fromEntries(statuses.map(group=>[group,ads.filter(ad=>classify(ad) === group).length]));
+
+  function apply(next:{status?:string;format?:string;path?:string;domain?:string}) {
+    setStatus(next.status ?? "");
+    setFormat(next.format ?? "");
+    setPath(next.path ?? "");
+    setDomain(next.domain ?? "");
+    setDestination("");
+  }
+
+  return <>
+    <section>
+      <h2>Scan results · {coverage === "capped" ? "First 100 records" : "Active ads"}</h2>
+      <div className="metrics">{["",...statuses.slice(0,3)].map(group=>
+        <button key={group} className={group} aria-pressed={status === group} onClick={()=>apply({status:group})}>
+          <strong>{group ? counts[group] : ads.length}</strong><span>{group || "All ads"}</span>
+        </button>)}</div>
+      {counts.Unknown > 0 && <button aria-pressed={status === "Unknown"} onClick={()=>apply({status:"Unknown"})}>Unknown · {counts.Unknown}</button>}
+      <small>{new Date(capturedAt).toLocaleString()}</small>
+      <label>Library card badges<input type="checkbox" checked={enabled} onChange={event=>{
+        const show = event.target.checked;
+        setEnabled(show);
+        localStorage.setItem("libraryBadges",show ? "on" : "off");
+      }}/></label>
+    </section>
+    {ads.length > 0 && <section className="research-summary">
+      <h2>Ad formats</h2>
+      <table><thead><tr><th>Format</th>{["All","Win","Scale","Test",...(counts.Unknown ? ["Unknown"] : [])].map(label=><th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{formats.map(type=>{
+          const rows = ads.filter(ad=>ad.mediaType === type);
+          return !!rows.length && <tr key={type}>
+            <th scope="row">{capitalize(type)}</th>
+            {["",...statuses.filter(group=>group !== "Unknown" || counts.Unknown)].map(group=>{
+              const count = group ? rows.filter(ad=>classify(ad) === group).length : rows.length;
+              return <td key={group}>{count ? <button aria-label={type+" "+(group || "all")+" "+count}
+                className={group} onClick={()=>apply({format:type,status:group})}>{count}</button> : "0"}</td>;
+            })}
+          </tr>;
+        })}</tbody>
+      </table>
+      {!!pages.length && <>
+        <h2>Top landing pages</h2>
+        {pages.slice(0,allPages ? pages.length : 5).map(([value,count])=>
+          <button key={value} className="destination" title={value} onClick={()=>apply({path:value})}><span>{value}</span><b>{count}</b></button>)}
+        {pages.length > 5 && <button onClick={()=>setAllPages(!allPages)}>{allPages ? "Show fewer" : "View all pages"}</button>}
+        <h2>Websites</h2>
+        {domains.map(([value,count])=>
+          <button key={value} className="destination" onClick={()=>apply({domain:value})}><span>{value}</span><b>{count}</b></button>)}
+      </>}
+    </section>}
+    <section className="filters research-filters">
+      <div className="row"><b aria-live="polite">{visible.length} of {ads.length} ads</b><button onClick={()=>apply({})}>Reset filters</button></div>
+      {(path || domain) && <small>{path || domain}</small>}
+      <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All</option>
+        {statuses.map(group=><option key={group}>{group}</option>)}</select></label>
+      <label>Format<select value={format} onChange={e=>setFormat(e.target.value)}><option value="">All</option>
+        {formats.map(group=><option key={group} value={group}>{capitalize(group)}</option>)}</select></label>
+      <label>Destination<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="">All</option>
+        {Object.entries(destinations).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      <label>Sort by<select value={sort} onChange={e=>setSort(e.target.value)}>
+        <option value="days">Longest running</option><option value="copies">Most copies</option><option value="newest">Newest</option>
+      </select></label>
+    </section>
+    {visible.length ? <section className="cards">{visible.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock}}/>)}</section>
+      : <section>{ads.length ? "No ads match this filter." : "No active ads found for this country."}</section>}
+  </>;
+}
+

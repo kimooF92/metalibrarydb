@@ -1,0 +1,24 @@
+.connected header { padding-bottom:2px }
+.connected .identity { background:none; border:0; padding:0 }
+.connected form label { align-items:stretch; flex-direction:column; padding-bottom:0 }
+.connected input { max-width:none; font-size:15px }
+.connected select { width:65%; max-width:70% }
+.connected .wide { display:flex; align-items:center; justify-content:center; text-decoration:none; gap:8px; border-radius:9px; margin:12px 0 }
+.connected button:disabled { opacity:.65; cursor:wait }
+.connected [role=alert] { color:var(--amber) }
+.connected .record .row { padding:9px 0; border-top:1px solid var(--line); font-size:12px }
+.connected .record .row b { text-align:right }
+.connected .record .link { display:flex; margin:auto }
+.connected h1 { font-size:18px }
+.connected h1 + p { color:var(--muted) }
+.connected .cloud .link { width:100%; margin-bottom:5px }
+.connected .cards a { color:var(--blue); font-size:12px }
+.connected .metrics button[aria-pressed=true] { box-shadow:inset 0 -2px currentColor }
+.connected .metrics { margin-bottom:10px }
+.research-summary h2:not(:first-child) { margin-top:16px }
+.research-caption { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.research-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
+.research-actions .link { margin-left:0 }
+.research-actions select { max-width:110px; padding:4px }
+.research-filters label { gap:6px }
+

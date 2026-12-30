@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { checkExtension } from "@/lib/extension-access";
 import { verifySessionToken, SESSION_COOKIE_NAME, timingSafeEqual } from "@/lib/auth";
 
 // Paths that never require authentication
@@ -51,6 +52,9 @@ const STAFF_BLOCKED_API_PREFIXES = [
 
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (pathname.startsWith("/api/extension/")) {
+    return (await checkExtension(request)) ?? NextResponse.next();
+  }
 
   // 1. Skip static assets, Next.js system routes, public media paths, cron, webhooks and QStash endpoints (handled internally)
   if (

@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Meta Brand Result",
+  "version": "0.4.0",
+  "description": "Check the active Meta Ad Library advertiser in a Meta Brand Result workspace.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4UQi3j/cOQsh5siGP38DPXfBhQDOOXkRB24WkbE3/vhRbeI+MoEm+K8zA47HnqgJfBhAjD905gurF7hjM4Vm/24wPLm15Y2MNzuJDsTT1o65PIXM3EBgzDszQMXhuZaMJUj4OsEScFR7PYEOO34OF9Bt4uDFJyLihKHhggqpP/k7kK5O+3BvZfy/sH+cm/UrRX8OTxvCjMkTwzmQnSPQeAfbSFKAEAhcxjvwN6+BVlgognFrTS6lpCYDUPAhcccznKoRwZhZW/J0UQ4RxqatJn+GfvQNIOqimbRzzR2pJFrDy/D1BbeZyHRLQeiM4Gyn8KL8Cm/nIKDZMvGwLZlaLwIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://metalibrarydb.vercel.app/*"
+  ],
+  "action": {
+    "default_title": "Open Meta Brand Result"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.facebook.com/ads/library/*", "https://www.facebook.com/ads/library"],
+      "js": ["library.js"],
+      "css": ["library.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; object-src 'none'; connect-src https://metalibrarydb.vercel.app; style-src 'self' 'unsafe-inline'"
+  }
+}
