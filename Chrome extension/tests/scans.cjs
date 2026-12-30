@@ -2,7 +2,8 @@
 const assert = require("node:assert/strict");
 Object.assign(process.env, {
   DATABASE_URL:"postgres://localhost:1/mock", UPSTASH_REDIS_REST_URL:"https://example.invalid",
-  UPSTASH_REDIS_REST_TOKEN:"test", AUTH_SECRET:"test-only", APIFY_API_TOKENS:"apify_api_fixture",
+  UPSTASH_REDIS_REST_TOKEN:"test", AUTH_SECRET:"test-only",
+  APIFY_API_TOKENS:Array.from({length:6},(_,i)=>"apify_api_fixture"+(i+1)).join(","),
   APIFY_ACTOR_ID:"fixture/scanner",
 });
 const {db} = require("../../db");
@@ -53,12 +54,15 @@ redis.eval = async(script,keys,args)=>{
   return 1;
 };
 let launches = 0;
+const attempts = [];
 let hook;
 let outcome = "SUCCEEDED";
 global.fetch = async (uri,options) => {
   const target = new URL(uri);
   assert.equal(target.origin,"https://api.apify.com");
   if(target.pathname.endsWith("/runs")){
+    attempts.push(options.headers.Authorization);
+    if (options.headers.Authorization !== "Bearer apify_api_fixture6") return new Response(null,{status:402});
     launches++;
     const input = JSON.parse(options.body);
     assert.equal(input["scrapePageAds.countryCode"],"TN");
@@ -66,6 +70,7 @@ global.fetch = async (uri,options) => {
     hook = JSON.parse(Buffer.from(target.searchParams.get("webhooks"),"base64").toString())[0].requestUrl;
     return Response.json({data:{id:"run1"}});
   }
+  assert.equal(options.headers.Authorization,"Bearer apify_api_fixture6");
   if(target.pathname.includes("datasets")){
     const items = Array.from({length:28},(_,i)=>({pageId,adArchiveId:String(i+1),caption:"x".repeat(500),
       isActive:true,startDate:"2026-01-01",duplicationCount:2}));
@@ -92,6 +97,8 @@ async function run(){
   const [first,second] = await Promise.all([start(false,key),start(true)]);
   const response = await first.json();
   assert.equal(first.status,202,JSON.stringify(response));
+  assert.equal(response.status,"running");
+  assert.deepEqual(attempts,Array.from({length:6},(_,i)=>"Bearer apify_api_fixture"+(i+1)));
   const id = response.scanId;
   assert.ok(id);
   assert.equal((await second.json()).scanId,id);

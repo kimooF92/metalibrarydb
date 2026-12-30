@@ -77,7 +77,8 @@ async function launchActor(path:string, body:object) {
     const remaining = deadline-Date.now();
     if (remaining <= 0) break;
     try {
-      return {data:await provider(path,"POST",body,tokenIndex,Math.min(providerTimeoutMs,remaining)),tokenIndex};
+      const {data} = await provider(path,"POST",body,tokenIndex,Math.min(providerTimeoutMs,remaining));
+      return {data,tokenIndex};
     } catch (error) {
       lastError = error;
       const reason = error instanceof Error ? error.message : "";
