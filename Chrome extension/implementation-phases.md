@@ -55,6 +55,12 @@ Hosted checks still needed include Redis transaction behavior, callback delivery
 
 The connected v0.4.0 build includes format and destination filters, sorting, landing page groups, Library card badges and individual creative downloads. The local Chromium fixture covers French and English card labels, card reuse, 500 added cards with zero API requests, the badge toggle and the download handoff. Live Meta markup and media delivery still need manual verification. See the [manual test steps](README.md#phase-4-manual-test).
 
+## Phase 5 · Product matching in progress
+
+The connected Summary tab can explicitly look up existing products for completed scan landing pages. The lookup uses the project's URL normalization and exact URL matches, limits results to the selected workspace and successful products, projects only small display fields, and caches results for five minutes. It starts no website scrape. Exact matching can leave older or differently normalized product URLs unmatched.
+
+Brand enrollment and importing scan ads into dashboard history remain pending. The existing creative dispatcher falls back to a local worker when Apify tokens are missing. Cloud-only routing must cover enrollment and recurring scheduling before the extension enables that flow. On-demand Firecrawl extraction remains pending.
+
 ## Decisions before connecting services
 
 1. Confirm the hosted API origin and stable extension ID for phase 2. Keep the preview separate from authenticated storage. Production builds must exclude fixtures.

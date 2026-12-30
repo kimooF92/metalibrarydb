@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { FilmStripIcon, ImageSquareIcon } from "@phosphor-icons/react";
+import { MatchedProducts } from "./products";
 
 export type Ad = {
   adArchiveId:string; captionPrefix:string; pageName:string|null; daysRunning:number|null;
   copiesCount:number|null; mediaType:string; startDate?:string|null; destinationKind?:string;
   landingPath?:string|null; landingDomain?:string|null; assets?:{kind:string;index:number}[];
+  thumbnailUrl?:string|null;
 };
 type Scope = {workspaceId:string; scanId:string; pageId:string; country:string; tabId?:number};
 type Props = {ads:Ad[]; capturedAt:string; coverage:string; scope:Scope; onLock:()=>void};
@@ -20,6 +23,7 @@ declare const chrome: {
 const statuses = ["Winners","Scaling","Testing","Unknown"];
 const formats = ["video","image","carousel","unknown"];
 const destinations = {website:"Website",messenger:"Messenger",other:"Other",unknown:"Unknown"};
+const resultTabs = ["Summary","Ads","Download","Settings"] as const;
 const capitalize = (text:string) => text.charAt(0).toUpperCase()+text.slice(1);
 
 function classify(ad:Ad) {
@@ -81,16 +85,30 @@ function useBadges({ads,scope,onLock}:Props, enabled:boolean) {
   },[enabled,tabId,pageId,country,workspaceId,scanId,ads,onLock]);
 }
 
+export function CreativeThumbnail({src, format}:{src?:string|null;format:string}) {
+  const [failed,setFailed] = useState<string>();
+  return <div className="creative-thumb" aria-hidden="true">
+    {src && failed !== src
+      ? <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(src)}/>
+      : format === "video" ? <FilmStripIcon size={23}/> : <ImageSquareIcon size={23}/>}
+  </div>;
+}
+
 function AdRow({ad,scope,onLock}:{ad:Ad;scope:Scope;onLock:()=>void}) {
   const [asset,setAsset] = useState(0);
   const [state,setState] = useState("");
   const [busy,setBusy] = useState(false);
-  return <article>
+  return <article className="creative-row">
+    <CreativeThumbnail src={ad.thumbnailUrl} format={ad.mediaType}/>
     <div className="copy">
-      <small>{[ad.mediaType,ad.landingDomain ?? (ad.destinationKind === "messenger" ? "Messenger" : "")].filter(Boolean).join(" · ")}</small>
       <b className="research-caption" dir="auto">{ad.captionPrefix || "No ad text"}</b>
-      <p><span className={classify(ad)}>{statusText(ad)}</span>
-        {(ad.copiesCount ?? 0) > 1 && " · "+ad.copiesCount+" copies"}</p>
+      <div className="creative-tags">
+        <span className={classify(ad)}>{statusText(ad)}</span>
+        {ad.mediaType !== "unknown" && <span>{capitalize(ad.mediaType)}</span>}
+        {ad.destinationKind === "website" && <span>Website</span>}
+        {ad.destinationKind === "messenger" && <span>Messenger</span>}
+        {(ad.copiesCount ?? 0) > 1 && <span>{ad.copiesCount} copies</span>}
+      </div>
       <div className="research-actions">
         <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">Open ad ↗</a>
         {(ad.assets?.length ?? 0) > 1 && <select aria-label="Creative file" value={asset} onChange={e=>setAsset(Number(e.target.value))}>
@@ -105,6 +123,7 @@ function AdRow({ad,scope,onLock}:{ad:Ad;scope:Scope;onLock:()=>void}) {
           setBusy(false);
         }}>Download</button>}
       </div>
+      {ad.landingDomain && <small className="creative-domain">{ad.landingDomain}</small>}
       {state && <small role="status">{state}</small>}
     </div>
   </article>;
@@ -119,6 +138,7 @@ export function Research(props: Props) {
   const [path,setPath] = useState("");
   const [domain,setDomain] = useState("");
   const [allPages,setAllPages] = useState(false);
+  const [tab,setTab] = useState<(typeof resultTabs)[number]>("Ads");
   const [enabled,setEnabled] = useState(()=>localStorage.getItem("libraryBadges") !== "off");
   useBadges(props,enabled);
   const visible = useMemo(()=>ads.filter(ad=>
@@ -136,6 +156,7 @@ export function Research(props: Props) {
   const pages = tally(ads,"landingPath");
   const domains = tally(ads,"landingDomain");
   const counts = Object.fromEntries(statuses.map(group=>[group,ads.filter(ad=>classify(ad) === group).length]));
+  const downloadable = ads.filter(ad=>ad.assets?.length);
 
   function apply(next:{status?:string;format?:string;path?:string;domain?:string}) {
     setStatus(next.status ?? "");
@@ -145,20 +166,35 @@ export function Research(props: Props) {
     setDestination("");
   }
 
+  function drillDown(next:Parameters<typeof apply>[0]) {
+    apply(next);
+    setTab("Ads");
+    document.getElementById("research-tab-Ads")?.focus();
+  }
+
   return <>
+    <nav className="research-tabs" role="tablist" aria-label="Scan results">
+      {resultTabs.map((name,index)=><button key={name} type="button" role="tab" id={"research-tab-"+name}
+        aria-controls="research-view" aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
+        onClick={()=>setTab(name)} onKeyDown={event=>{
+          const target = ({ArrowLeft:(index+3)%4,ArrowRight:(index+1)%4,Home:0,End:3} as Record<string,number>)[event.key];
+          if (target === undefined) return;
+          event.preventDefault();
+          const next = resultTabs[target];
+          setTab(next);
+          document.getElementById("research-tab-"+next)?.focus();
+        }}>{name}</button>)}
+    </nav>
+    <div className="stack" id="research-view" role="tabpanel" aria-labelledby={"research-tab-"+tab}>
+    {tab === "Summary" && <>
     <section>
       <h2>Scan results · {coverage === "capped" ? "First 100 records" : "Active ads"}</h2>
       <div className="metrics">{["",...statuses.slice(0,3)].map(group=>
-        <button key={group} className={group} aria-pressed={status === group} onClick={()=>apply({status:group})}>
+        <button key={group} className={group} aria-pressed={status === group} onClick={()=>drillDown({status:group})}>
           <strong>{group ? counts[group] : ads.length}</strong><span>{group || "All ads"}</span>
         </button>)}</div>
-      {counts.Unknown > 0 && <button aria-pressed={status === "Unknown"} onClick={()=>apply({status:"Unknown"})}>Unknown · {counts.Unknown}</button>}
+      {counts.Unknown > 0 && <button aria-pressed={status === "Unknown"} onClick={()=>drillDown({status:"Unknown"})}>Unknown · {counts.Unknown}</button>}
       <small>{new Date(capturedAt).toLocaleString()}</small>
-      <label>Library card badges<input type="checkbox" checked={enabled} onChange={event=>{
-        const show = event.target.checked;
-        setEnabled(show);
-        localStorage.setItem("libraryBadges",show ? "on" : "off");
-      }}/></label>
     </section>
     {ads.length > 0 && <section className="research-summary">
       <h2>Ad formats</h2>
@@ -170,7 +206,7 @@ export function Research(props: Props) {
             {["",...statuses.filter(group=>group !== "Unknown" || counts.Unknown)].map(group=>{
               const count = group ? rows.filter(ad=>classify(ad) === group).length : rows.length;
               return <td key={group}>{count ? <button aria-label={type+" "+(group || "all")+" "+count}
-                className={group} onClick={()=>apply({format:type,status:group})}>{count}</button> : "0"}</td>;
+                className={group} onClick={()=>drillDown({format:type,status:group})}>{count}</button> : "0"}</td>;
             })}
           </tr>;
         })}</tbody>
@@ -178,28 +214,48 @@ export function Research(props: Props) {
       {!!pages.length && <>
         <h2>Top landing pages</h2>
         {pages.slice(0,allPages ? pages.length : 5).map(([value,count])=>
-          <button key={value} className="destination" title={value} onClick={()=>apply({path:value})}><span>{value}</span><b>{count}</b></button>)}
+          <button key={value} className="destination" title={value} onClick={()=>drillDown({path:value})}><span>{value}</span><b>{count}</b></button>)}
         {pages.length > 5 && <button onClick={()=>setAllPages(!allPages)}>{allPages ? "Show fewer" : "View all pages"}</button>}
         <h2>Websites</h2>
         {domains.map(([value,count])=>
-          <button key={value} className="destination" onClick={()=>apply({domain:value})}><span>{value}</span><b>{count}</b></button>)}
+          <button key={value} className="destination" onClick={()=>drillDown({domain:value})}><span>{value}</span><b>{count}</b></button>)}
       </>}
     </section>}
+    <MatchedProducts key={scope.scanId} workspaceId={scope.workspaceId} scanId={scope.scanId} onLock={onLock}/>
+    </>}
+    {tab === "Ads" && <>
     <section className="filters research-filters">
       <div className="row"><b aria-live="polite">{visible.length} of {ads.length} ads</b><button onClick={()=>apply({})}>Reset filters</button></div>
       {(path || domain) && <small>{path || domain}</small>}
-      <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All</option>
-        {statuses.map(group=><option key={group}>{group}</option>)}</select></label>
-      <label>Format<select value={format} onChange={e=>setFormat(e.target.value)}><option value="">All</option>
-        {formats.map(group=><option key={group} value={group}>{capitalize(group)}</option>)}</select></label>
-      <label>Destination<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="">All</option>
-        {Object.entries(destinations).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <label>Sort by<select value={sort} onChange={e=>setSort(e.target.value)}>
         <option value="days">Longest running</option><option value="copies">Most copies</option><option value="newest">Newest</option>
       </select></label>
+      <details>
+        <summary>Filter ads{status || format || destination ? " · Active" : ""}</summary>
+        <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All</option>
+          {statuses.map(group=><option key={group}>{group}</option>)}</select></label>
+        <label>Format<select value={format} onChange={e=>setFormat(e.target.value)}><option value="">All</option>
+          {formats.map(group=><option key={group} value={group}>{capitalize(group)}</option>)}</select></label>
+        <label>Destination<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="">All</option>
+          {Object.entries(destinations).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      </details>
     </section>
     {visible.length ? <section className="cards">{visible.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock}}/>)}</section>
       : <section>{ads.length ? "No ads match this filter." : "No active ads found for this country."}</section>}
+    </>}
+    {tab === "Download" && <section className="cards">
+      <h2>Downloadable creatives</h2>
+      {downloadable.length ? downloadable.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock}}/>)
+        : <p>No downloadable files in this scan.</p>}
+    </section>}
+    {tab === "Settings" && <section>
+      <label>Library card badges<input type="checkbox" checked={enabled} onChange={event=>{
+        const show = event.target.checked;
+        setEnabled(show);
+        localStorage.setItem("libraryBadges",show ? "on" : "off");
+      }}/></label>
+    </section>}
+    </div>
   </>;
 }
 

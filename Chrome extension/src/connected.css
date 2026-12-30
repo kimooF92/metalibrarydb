@@ -16,12 +16,23 @@
 .connected .metrics button[aria-pressed=true] { box-shadow:inset 0 -2px currentColor }
 .connected .metrics { margin-bottom:10px }
 .research-summary h2:not(:first-child) { margin-top:16px }
-.research-caption { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.connected .research-tabs { margin:0; position:sticky; top:59px; z-index:1 }
+.copy .research-caption { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.creative-row { align-items:flex-start; padding-block:10px }
+.creative-thumb { flex:none; width:54px; aspect-ratio:1; display:grid; place-items:center; overflow:hidden; border-radius:8px; background:var(--hover); color:var(--muted) }
+.creative-thumb img { width:100%; height:100%; object-fit:cover }
+.creative-tags { display:flex; flex-wrap:wrap; gap:4px; margin:5px 0 }
+.creative-tags span { background:color-mix(in srgb,currentColor 9%,transparent); border-radius:5px; padding:2px 6px; font-size:11px }
+.creative-domain { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.connected .cards > h2 { margin:10px 0 0 }
 .research-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
 .research-actions .link { margin-left:0 }
 .research-actions select { max-width:110px; padding:4px }
 .research-filters label { gap:6px }
+.connected details > summary { cursor:pointer; color:var(--muted); font-size:12px }
+.connected details[open] > summary { margin-bottom:7px }
+.research-filters details > label + label { margin-top:7px }
 .scan-preview { list-style:none; padding:0; max-height:42vh; overflow:auto }
-.scan-preview li { padding:6px 0; overflow-wrap:anywhere }
-.scan-preview p { margin:3px 0 }
+.scan-preview article { padding-block:8px }
+.scan-preview li + li { border-top:1px solid var(--line) }
 

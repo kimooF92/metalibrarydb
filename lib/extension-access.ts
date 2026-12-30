@@ -28,7 +28,7 @@ export function reply(body: object, status = 200, retry?: number) {
 
 export async function checkExtension(request: Request) {
   const path = new URL(request.url).pathname;
-  const scan = /^\/api\/extension\/scan\/[a-f0-9-]{36}(?:\/(ads|cancel|media))?$/.exec(path);
+  const scan = /^\/api\/extension\/scan\/[a-f0-9-]{36}(?:\/(ads|cancel|media|products))?$/.exec(path);
   const method = scan ? (scan[1] === "cancel" ? "POST" : "GET") : methods[path];
   const supplied = request.headers.get("origin");
   if (!method) return reply({ error: "not_found" }, 404);

@@ -3,10 +3,11 @@ import { getApifyTokens } from "./apify";
 import { extractAdArchiveId, extractMedia, extractPageInfo, parseAdStartDate, extractAdActiveStatus } from "./apify/apify-normalizer";
 import { reply } from "./extension-access";
 import { isFbCdnUrlExpired, isGenuineVideoUrl } from "./fb-cdn";
+import { matchExtensionProducts } from "./extension-products";
 
 export type ScanContext = { workspaceId:string; pageId:string; country:string };
 type State = "queued" | "running" | "succeeded" | "failed" | "cancelled";
-type PreviewAd = {adArchiveId:string; captionPrefix:string; mediaType:string};
+type PreviewAd = {adArchiveId:string; captionPrefix:string; mediaType:string; thumbnailUrl?:string|null};
 type Job = ScanContext & {
   scanId:string; status:State; startedAt:string; secret:string; run?:string;
   phase:"actor" | "ingesting"; tokenIndex?:number; error?:string; cancelRequested?:boolean;
@@ -182,6 +183,9 @@ export function normalizeScan(items:unknown[], pageId:string, captured:number) {
     const copies = Number(ad.duplicationCount ?? ad.collatedCount ?? ad.collation_count);
     const text = ad.snapshot?.body?.text ?? ad.body?.text ?? ad.caption ?? ad.adText;
     const media = extractMedia(ad);
+    const previewUrl = media.thumbnailUrl ? mediaUrl(media.thumbnailUrl) : null;
+    const thumbnailUrl = previewUrl && !isFbCdnUrlExpired(previewUrl.href) &&
+      !isGenuineVideoUrl(previewUrl.href) ? previewUrl.href : null;
     const urls = new Set<string>();
     const files = media.mediaUrls.flatMap(raw => {
       const url = mediaUrl(raw);
@@ -200,6 +204,7 @@ export function normalizeScan(items:unknown[], pageId:string, captured:number) {
       daysRunning:isActive && start && start.getTime() <= captured ? Math.floor((captured-start.getTime())/86400000) : null,
       copiesCount:Number.isSafeInteger(copies) && copies>0 ? copies : null,
       captionPrefix:typeof text === "string" ? text.slice(0,240) : "",
+      thumbnailUrl,
       mediaType:Array.isArray(cards) && cards.length > 1 && files.length > 1 ? "carousel" : media.mediaType,
       ...destination(ad.linkUrl ?? ad.target_url ?? ad.link_url ?? ad.snapshot?.link_url ?? cards?.[0]?.link_url),
       assets:files.map(({kind},index) => ({kind, index})),
@@ -247,8 +252,8 @@ async function readLiveBatch(job:Job, datasetId:string) {
   const rows = await provider(path,"GET",undefined,job.tokenIndex ?? 0);
   if (!Array.isArray(rows) || !rows.length || rows.length > size) return false;
   const ads = new Map((job.preview ?? []).map(ad=>[ad.adArchiveId,ad]));
-  for (const {adArchiveId,captionPrefix,mediaType} of normalizeScan(rows,job.pageId,Date.now())) {
-    ads.set(adArchiveId,{adArchiveId,captionPrefix:captionPrefix.slice(0,120),mediaType});
+  for (const {adArchiveId,captionPrefix,mediaType,thumbnailUrl} of normalizeScan(rows,job.pageId,Date.now())) {
+    ads.set(adArchiveId,{adArchiveId,captionPrefix:captionPrefix.slice(0,120),mediaType,thumbnailUrl});
   }
   job.datasetOffset = offset+rows.length;
   job.preview = [...ads.values()];
@@ -263,6 +268,25 @@ export async function inspectScan(id:string, workspace:string, action:string, qu
   const callback = action === "callback";
   if (callback ? !proof || job.secret !== proof : job.workspaceId !== workspace)
     return reply({error:"not_found"},404);
+  if (action === "products") {
+    if (!job.result) return reply({error:"not_ready"},409);
+    const cacheKey = key(id)+":products";
+    const cached = await redis.get(cacheKey);
+    if (cached) return reply(cached);
+    if (!await redis.set(cacheKey+":lock","1",{nx:true,ex:30})) return reply({error:"busy"},503);
+    try {
+      const pageKeys = Array.from({length:Math.ceil(job.result.totalAds/chunk)},(_,i)=>key(id)+":"+i*chunk);
+      const pages = pageKeys.length ? await redis.mget<({landingPath?:string|null}[]|null)[]>(...pageKeys) : [];
+      if (pages.some(page=>page === null)) return reply({error:"expired"},410);
+      const paths = [...new Set(pages.flatMap(page=>page ?? []).flatMap(ad=>ad.landingPath ? [ad.landingPath] : []))];
+      const items = await matchExtensionProducts(workspace,paths);
+      const result = {items,checkedUrls:paths.length};
+      await redis.set(cacheKey,result,{ex:300});
+      return reply(result);
+    } finally {
+      await redis.del(cacheKey+":lock");
+    }
+  }
   if (action === "ads") {
     if (!job.result) return reply({error:"not_ready"},409);
     const cursor = Number(query.get("cursor") ?? 0);

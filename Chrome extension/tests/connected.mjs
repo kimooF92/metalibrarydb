@@ -38,6 +38,8 @@ try {
         return Response.json(summary);
       }
       if (target.pathname.endsWith("/cancel")) return Response.json({...summary,status:"cancelled"});
+      if (target.pathname.endsWith("/products")) return Response.json({checkedUrls:1,items:[
+        {id:"product-fixture",title:"Saved product fixture",url:"https://shop.example/product",price:"25",currency:"TND"}]});
       if (target.pathname.endsWith(scanId) && !globalThis.previewShown) {
         globalThis.previewShown = true;
         return Response.json({...summary,captureLimit:100,preview:[
@@ -105,6 +107,21 @@ try {
   assert.equal(await panel.getByRole("progressbar").getAttribute("value"),"1");
   await wait("Winner fixture");
   assert.equal(await panel.getByRole("progressbar").count(),0);
+  const tab = name => panel.getByRole("tab",{name,exact:true});
+  assert.equal(await tab("Ads").getAttribute("aria-selected"),"true");
+  assert.equal(await panel.locator(".creative-thumb").count(),2);
+  const captionFits = await panel.locator(".research-caption").first().evaluate(node=>{
+    const caption = node.textContent;
+    node.textContent = "This is a long caption. ".repeat(40);
+    const styles = getComputedStyle(node);
+    const height = node.getBoundingClientRect().height;
+    const clamped = height <= 2 * parseFloat(styles.lineHeight)+1 && node.scrollHeight > height;
+    node.textContent = caption;
+    return clamped;
+  });
+  assert.equal(captionFits,true);
+  await tab("Download").click();
+  assert.equal(await panel.locator("article").count(),1);
   const badges = meta.locator(".mbr-library-badge");
   await badges.nth(1).waitFor();
   assert.deepEqual(await badges.locator("strong").allTextContents(),["Winner · 4 days","Scaling · 11 days"]);
@@ -114,6 +131,7 @@ try {
   await meta.locator("article span", {hasText:"Library ID: 124"}).evaluate(node=>{node.textContent="Library ID: 999";});
   await badges.nth(1).waitFor({state:"detached"});
   await panel.bringToFront();
+  await tab("Settings").click();
   await panel.getByLabel("Library card badges").uncheck();
   await badges.first().waitFor({state:"detached"});
   await panel.getByLabel("Library card badges").check();
@@ -133,8 +151,14 @@ try {
   await badges.nth(1).waitFor();
   assert.equal(await badges.count(),2);
   assert.equal(await worker.evaluate(()=>globalThis.apiCalls),readsBeforeScroll);
+  await tab("Summary").click();
+  await button("Find existing products").click();
+  await wait("Saved product fixture");
+  assert.ok((await panel.getByRole("link",{name:/Saved product fixture/}).getAttribute("href")).includes("/spy?productId="));
   await panel.locator(".metrics .Winners").click();
+  assert.equal(await tab("Ads").getAttribute("aria-selected"),"true");
   assert.equal(await panel.locator("article").count(),1);
+  await panel.getByText("Filter ads · Active",{exact:true}).click();
   await panel.getByRole("combobox",{name:/Destination/}).selectOption("messenger");
   await wait("No ads match this filter.");
   await button("Reset filters").click();
