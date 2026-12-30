@@ -8,7 +8,7 @@ export type ScanContext = { workspaceId:string; pageId:string; country:string };
 type State = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 type Job = ScanContext & {
   scanId:string; status:State; startedAt:string; secret:string; run?:string;
-  phase:"actor" | "ingesting"; error?:string; cancelRequested?:boolean;
+  phase:"actor" | "ingesting"; tokenIndex?:number; error?:string; cancelRequested?:boolean;
   result?: { totalAds:number; capturedAt:string; expiresAt:string; coverage:"full"|"capped" };
 };
 const ttl = 86400;
@@ -33,8 +33,12 @@ export async function scanPointers(context:ScanContext) {
   return { activeScanId,cachedScan,scansAvailable:!!getApifyTokens()[0] };
 }
 
-async function provider(path:string, method = "GET", body?:object) {
-  const token = getApifyTokens()[0];
+const maxTokenAttempts = 4;
+const tokenCanFailover = (reason:string) => reason === "rate_limited" ||
+  /^provider_rejected_(401|402|403)$/.test(reason);
+
+async function provider(path:string, method = "GET", body?:object, tokenIndex = 0) {
+  const token = getApifyTokens().slice(0,maxTokenAttempts)[tokenIndex];
   if (!token) throw Error("cloud_unavailable");
   const response = await fetch("https://api.apify.com/v2/"+path, {
     method, body:body ? JSON.stringify(body) : undefined, redirect:"error", cache:"no-store",
@@ -61,6 +65,21 @@ async function provider(path:string, method = "GET", body?:object) {
     return JSON.parse(Buffer.concat(parts).toString("utf8"));
   }
   return response.json();
+}
+
+async function launchActor(path:string, body:object) {
+  const attempts = Math.min(getApifyTokens().length,maxTokenAttempts);
+  let lastError:unknown;
+  for (let tokenIndex=0; tokenIndex<attempts; tokenIndex++) {
+    try {
+      return {data:await provider(path,"POST",body,tokenIndex),tokenIndex};
+    } catch (error) {
+      lastError = error;
+      const reason = error instanceof Error ? error.message : "";
+      if (!tokenCanFailover(reason) || tokenIndex === attempts-1) throw error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : Error("cloud_unavailable");
 }
 
 async function finish(job:Job) {
@@ -116,13 +135,14 @@ export async function startScan(c:ScanContext, force:boolean, requestId:string) 
     view_all_page_id:c.pageId,country:c.country,active_status:"active",ad_type:"all",
   });
   try {
-    const {data} = await provider("acts/"+actor+"/runs?"+params,"POST",{
+    const {data,tokenIndex} = await launchActor("acts/"+actor+"/runs?"+params,{
       urls:[{url}],limitPerSource:limit,count:limit,scrapeAdDetails:false,
       "scrapePageAds.activeStatus":"active","scrapePageAds.countryCode":c.country,
       "scrapePageAds.sortBy":"most_recent",
     });
     if (!data?.id || !providerId.test(data.id)) throw Error("unknown_launch");
     job.run = data.id;
+    job.tokenIndex = tokenIndex;
     job.status = "running";
     await redis.eval(`if redis.call("get",KEYS[1]) == ARGV[1] then
       redis.call("set",KEYS[2],ARGV[2],"EX",ARGV[3]) end`,
@@ -254,14 +274,14 @@ export async function inspectScan(id:string, workspace:string, action:string, qu
       job.error = job.run ? "timeout" : "launch_unconfirmed";
     } else {
       const abort = action === "cancel" && !job.cancelRequested;
-      const {data} = await provider("actor-runs/"+job.run+(abort?"/abort":""),abort?"POST":"GET");
+      const {data} = await provider("actor-runs/"+job.run+(abort?"/abort":""),abort?"POST":"GET",undefined,job.tokenIndex ?? 0);
       if (data.id !== job.run) throw Error("invalid_run");
       if (abort) job.cancelRequested = true;
       if (data.status === "SUCCEEDED") {
         if (!data.defaultDatasetId || !providerId.test(data.defaultDatasetId)) throw Error("invalid_dataset");
         job.phase = "ingesting";
         await redis.set(key(id),job,{ex:ttl});
-        const items = await provider("datasets/"+data.defaultDatasetId+"/items?clean=true&limit="+limit);
+        const items = await provider("datasets/"+data.defaultDatasetId+"/items?clean=true&limit="+limit,"GET",undefined,job.tokenIndex ?? 0);
         if (!Array.isArray(items) || items.length > limit) throw Error("invalid_dataset");
         const captured = Date.parse(data.finishedAt) || Date.now();
         const ads = normalizeScan(items,job.pageId,captured);
