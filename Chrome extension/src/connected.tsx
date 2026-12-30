@@ -100,10 +100,13 @@ function Advertiser({ workspaceId, onLock }: { workspaceId: string; onLock: () =
     {error || page === undefined ? <p role="alert">{errors[error || "unavailable"] || "Unable to check tracking."}</p>
       : page ? <>
         <p className="Winners"><b>● In database</b></p>
-        <div className="row"><span>Tracking status</span><b>{page.status || "Unknown"}</b></div>
-        <div className="row"><span>Ad count</span><b>{page.currentResults ?? "Unknown"}</b></div>
-        <div className="row"><span>Last creative scan</span><b>{page.lastCreativeScan ? new Date(page.lastCreativeScan).toLocaleString() : "Never"}</b></div>
-        <a className="primary wide" target="_blank" rel="noreferrer" href={host + "/spy/brand/" + context.pageId}>Open in dashboard <ArrowSquareOutIcon/></a>
+        <details>
+          <summary>Tracking details</summary>
+          <div className="row"><span>Tracking status</span><b>{page.status || "Unknown"}</b></div>
+          <div className="row"><span>Ad count</span><b>{page.currentResults ?? "Unknown"}</b></div>
+          <div className="row"><span>Last creative scan</span><b>{page.lastCreativeScan ? new Date(page.lastCreativeScan).toLocaleString() : "Never"}</b></div>
+          <a className="primary wide" target="_blank" rel="noreferrer" href={host + "/spy/brand/" + context.pageId}>Open in dashboard <ArrowSquareOutIcon/></a>
+        </details>
       </> : <p>Not in database for this workspace.</p>}
     <button className="link" onClick={() => setRetry(n=>n+1)}>Check again</button>
   </section>

@@ -62,7 +62,7 @@ async function handle(message) {
       requestId = message.requestId;
       payload = {workspaceId,pageId,country,url,forceRefresh:message.forceRefresh === true};
     }
-  } else if (["poll","cancel","ads","download"].includes(message.type)) {
+  } else if (["poll","cancel","ads","download","products"].includes(message.type)) {
     const {scanId,workspaceId,cursor} = message;
     if (![scanId,workspaceId].every(id=>/^[a-f0-9-]{36}$/.test(id))) return {error:"invalid_context"};
     const params = new URLSearchParams({workspaceId});

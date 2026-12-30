@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { Research, type Ad as ResearchAd } from "./research";
+import { CreativeThumbnail, Research, type Ad as ResearchAd } from "./research";
 
 type Snapshot = { totalAds:number; capturedAt:string; coverage:"full"|"capped" };
 export type Pointers = { activeScanId?:string; cachedScan?:Snapshot & {scanId:string}; scansAvailable?:boolean };
 type Job = {scanId:string; status:string; startedAt:string; phase?:string; result?:Snapshot;
-  preview?:Pick<ResearchAd,"adArchiveId"|"captionPrefix"|"mediaType">[]; captureLimit?:number;
+  preview?:Pick<ResearchAd,"adArchiveId"|"captionPrefix"|"mediaType"|"thumbnailUrl">[]; captureLimit?:number;
   cancelRequested?:boolean; error?:string; items?:ResearchAd[]; nextCursor?:number|null; retry?:number};
 type Props = Pointers & {workspaceId:string; pageId:string; country:string; tabId?:number; onLock:()=>void};
 declare const chrome: {runtime:{sendMessage(message:object):Promise<Job>}};
@@ -128,11 +128,14 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
     </section>
     {preview.length > 0 && job?.status !== "succeeded" && <section className="cloud">
       <h2>{running ? "Ads captured so far" : "Partial scan results"}</h2>
-      <ul className="scan-preview">{preview.map(ad=><li key={ad.adArchiveId}>
-        <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">
-          {ad.mediaType} · {ad.adArchiveId}</a>
-        {ad.captionPrefix && <p dir="auto">{ad.captionPrefix}</p>}
-      </li>)}</ul>
+      <ul className="scan-preview">{preview.map(ad=><li key={ad.adArchiveId}><article className="creative-row">
+        <CreativeThumbnail src={ad.thumbnailUrl} format={ad.mediaType}/>
+        <div className="copy">
+          <b className="research-caption" dir="auto">{ad.captionPrefix || "No ad text"}</b>
+          <div className="creative-tags">{ad.mediaType !== "unknown" && <span>{ad.mediaType}</span>}</div>
+          <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">Open ad ↗</a>
+        </div>
+      </article></li>)}</ul>
     </section>}
     {snapshot && <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage}
       capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>}

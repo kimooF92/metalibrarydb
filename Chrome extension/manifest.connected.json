@@ -32,6 +32,6 @@
     }
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; object-src 'none'; connect-src https://metalibrarydb.vercel.app; style-src 'self' 'unsafe-inline'"
+    "extension_pages": "default-src 'self'; object-src 'none'; connect-src https://metalibrarydb.vercel.app; img-src 'self' https://fbcdn.net https://*.fbcdn.net; style-src 'self' 'unsafe-inline'"
   }
 }

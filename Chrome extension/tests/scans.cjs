@@ -15,13 +15,18 @@ const {createSessionToken} = require("../../lib/auth");
 const {GET,POST} = require("../../app/api/extension/scan/[[...parts]]/route");
 const webhook = require("../../app/api/webhooks/extension-scan/route");
 const {scanPointers} = require("../../lib/extension-scans");
-const {workspaces} = require("../../db/schema");
+const {workspaces,scrapedProducts} = require("../../db/schema");
 const workspaceId = "10000000-0000-4000-8000-000000000000";
 const pageId = "1234567890123456";
 const country = "TN";
 const scope = {workspaceId,pageId,country};
 const url = "https://www.facebook.com/ads/library/?view_all_page_id="+pageId+"&country=TN";
 db.select = fields => ({from(table) {
+  if (table === scrapedProducts) {
+    assert.deepEqual(Object.keys(fields),["id","url","title","price","currency"]);
+    return {where:()=>({limit:()=>[{id:"product-fixture",url:"https://shop.example/products/same?variant=8",
+      title:"Saved product",price:"25",currency:"TND"}]})};
+  }
   assert.deepEqual(Object.keys(fields),["id"]);
   assert.equal(table,workspaces);
   return {where:()=>({limit:()=>[{id:workspaceId}]})};
@@ -83,6 +88,7 @@ global.fetch = async (uri,options) => {
       isActive:true,startDate:"2026-01-01",duplicationCount:2}));
     items[0].linkUrl = "https://shop.example/products/same?utm_source=meta&variant=8";
     items[0].videoUrl = "https://video.xx.fbcdn.net/creative.mp4";
+    items[0].videos = [{video_preview_image_url:"https://scontent.xx.fbcdn.net/preview.jpg"}];
     items[1].linkUrl = "https://m.me/advertiser";
     items[1].videoUrl = "https://fbcdn.net.example.com/creative.mp4";
     return Response.json([...items,items[0],{pageId:"999999",adArchiveId:"55"}]);
@@ -127,13 +133,19 @@ async function run(){
   assert.equal(items[0].daysRunning,30);
   assert.equal(items[0].landingPath,"shop.example/products/same?variant=8");
   assert.deepEqual(items[0].assets,[{kind:"video",index:0}]);
+  assert.equal(items[0].thumbnailUrl,"https://scontent.xx.fbcdn.net/preview.jpg");
   assert.equal(items[0].files,undefined);
   assert.equal(items[1].destinationKind,"messenger");
   assert.deepEqual(items[1].assets,[]);
+  assert.equal(items[1].thumbnailUrl,null);
   const media = await read(id,"/media?adArchiveId=1&asset=0");
   assert.deepEqual(await media.json(),{url:"https://video.xx.fbcdn.net/creative.mp4",filename:"1-1.mp4"});
   assert.equal((await read(id,"/media?adArchiveId=2&asset=0")).status,404);
   assert.equal((await (await read(id,"/ads?cursor="+nextCursor)).json()).items.length,3);
+  assert.equal((await read(id,"/products",crypto.randomUUID())).status,404);
+  const products = await (await read(id,"/products")).json();
+  assert.equal(products.items[0].title,"Saved product");
+  assert.equal(products.checkedUrls,1);
   assert.equal((await (await start()).json()).scanId,id);
   assert.equal(launches,1);
   assert.equal((await scanPointers({...scope,country:"FR"})).cachedScan,null);
