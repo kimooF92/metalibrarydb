@@ -42,7 +42,7 @@ async function provider(path:string, method = "GET", body?:object) {
     signal:AbortSignal.timeout(12000),
   });
   if (!response.ok) throw Error(response.status === 429 ? "rate_limited" :
-    response.status >= 400 && response.status < 500 ? "provider_rejected" : "cloud_unavailable");
+    response.status >= 400 && response.status < 500 ? `provider_rejected_${response.status}` : "cloud_unavailable");
   if (path.startsWith("datasets/")) {
     const reader = response.body?.getReader();
     if (!reader) throw Error("invalid_dataset");
@@ -129,7 +129,7 @@ export async function startScan(c:ScanContext, force:boolean, requestId:string) 
       [base+":active",key(job.scanId)],[job.scanId,JSON.stringify(job),ttl]);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "";
-    if (["rate_limited","provider_rejected"].includes(reason)) {
+    if (reason === "rate_limited" || /^provider_rejected_4\d\d$/.test(reason)) {
       job.error = reason;
       job.status = "failed";
       await finish(job);

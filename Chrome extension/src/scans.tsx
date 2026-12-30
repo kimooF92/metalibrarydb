@@ -106,7 +106,7 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         {job?.status === "cancelled" && <p role="status">Scan cancelled.</p>}
         {job?.status === "failed" && <p role="alert">{job.error === "launch_unconfirmed"
           ? "Launch unconfirmed. Check Apify before starting another paid run."
-          : "Scan failed · " + job.error?.replaceAll("_"," ")}</p>}
+          : providerFailure(job.error) ?? "Scan failed · " + job.error?.replaceAll("_"," ")}</p>}
         <button disabled={busy || scansAvailable===false} className="primary wide"
           onClick={()=>void run("scan")}><MagnifyingGlassIcon/>
           {busy ? "Connecting…" : request.current ? "Retry scan request" :
@@ -122,5 +122,16 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
     {snapshot && <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage}
       capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>}
   </>;
+}
+
+function providerFailure(error?:string) {
+  const status = /^provider_rejected_(4\d\d)$/.exec(error ?? "")?.[1];
+  if (!status) return null;
+  if (status === "401") return "Apify rejected the server API token (401). Check APIFY_API_TOKEN in Vercel.";
+  if (status === "402") return "Apify rejected the run because of an account or billing limit (402). Check Apify billing.";
+  if (status === "403") return "Apify denied access to this actor (403). Check the API token and APIFY_ACTOR_ID in Vercel.";
+  if (status === "404") return "Apify could not find the configured actor (404). Check APIFY_ACTOR_ID in Vercel.";
+  if (status === "400" || status === "422") return `Apify rejected the actor input (${status}). Check the configured actor input schema.`;
+  return `Apify rejected the request (HTTP ${status}). Check the Apify token and actor configuration in Vercel.`;
 }
 
