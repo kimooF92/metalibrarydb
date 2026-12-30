@@ -29,7 +29,7 @@ const errors: Record<string,string> = {
   invalid_password: "Incorrect password. Try again.",
   workspace_denied: "Workspace unavailable. Refresh the workspace list.",
   rate_limited: "Too many attempts. Please wait before trying again.",
-  unavailable: "Could not reach the extension API. Check your connection and the server deployment.",
+  unavailable: "Couldn't connect. Check your internet connection and try again.",
 };
 function send(message: Command): Promise<Reply> {
   return chrome.runtime.sendMessage(message).catch(() => ({ error: "unavailable" }));
@@ -194,7 +194,7 @@ function Connected() {
           {error && error !== "locked" && <p role="alert">{errors[error] || "Unlock failed."} {session.retry ? "Retry in " + session.retry + " seconds." : ""}</p>}
           <button disabled={busy} className="primary wide">{busy ? "Connecting…" : "Unlock"}</button>
         </form>
-        <small>Connected build · metalibrarydb.vercel.app</small>
+        <small>Meta Brand Result</small>
       </section>}
     </main>
   </div>;

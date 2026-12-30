@@ -96,14 +96,14 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
   const cap = job?.captureLimit ?? 100;
   return <>
     <section className="cloud">
-      <h2>Apify · {country} · Active ads</h2>
+      <h2>Ad Library · {country} · Active ads</h2>
       {cached && <button className="link" disabled={busy} onClick={()=>{
         lastScan.current=cachedScan.scanId; void run("poll",cachedScan.scanId);
       }}>Load cached scan · {cachedScan.totalAds} ads · {new Date(cachedScan.capturedAt).toLocaleString()}</button>}
       {running ? <>
         <p role="status">{job.cancelRequested ? "Cancelling" : job.status === "queued"
-          ? elapsed >= 20 ? "Waiting for Apify to confirm launch" : "Queued" :
-          job.phase === "ingesting" ? "Processing results" : "Scanning via Apify"} · {elapsed}s</p>
+          ? elapsed >= 20 ? "Starting your scan" : "Waiting to start" :
+          job.phase === "ingesting" ? "Processing results" : "Finding ads"} · {elapsed}s</p>
         <progress aria-label="Ads captured toward the scan limit" max={cap}
           value={preview.length || undefined} style={{width:"100%"}}/>
         <small role="status">{preview.length} ads captured · {cap} ad limit</small>
@@ -112,15 +112,15 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
       </> : <>
         {job?.status === "cancelled" && <p role="status">Scan cancelled.</p>}
         {job?.status === "failed" && <p role="alert">{job.error === "launch_unconfirmed"
-          ? "Launch unconfirmed. Check Apify before starting another paid run."
+          ? "We couldn't confirm that the scan started. Please check back before starting another scan."
           : providerFailure(job.error) ?? "Scan failed · " + job.error?.replaceAll("_"," ")}</p>}
         <button disabled={busy || scansAvailable===false} className="primary wide"
           onClick={()=>void run("scan")}><MagnifyingGlassIcon/>
           {busy ? "Connecting…" : request.current ? "Retry scan request" :
-            cachedScan || snapshot ? "Force fresh Apify scan" : "Start Apify scan"}</button>
+            cachedScan || snapshot ? "Scan for new ads" : "Find ads"}</button>
       </>}
       <small>{scansAvailable===false ? "Cloud scanning is unavailable." :
-        "Fresh scans use Apify credits · Up to 100 ads · Cached for 24 hours"}</small>
+        "Fresh scans use Apify credits. Cached results are free to load. Up to 100 ads · Saved for 24 hours."}</small>
       {issue && <p role="alert">{issue}</p>}
       {issue && lastScan.current && !request.current &&
         <button disabled={busy} onClick={()=>void run("poll",lastScan.current)}>Reconnect</button>}
@@ -142,11 +142,11 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
 function providerFailure(error?:string) {
   const status = /^provider_rejected_(4\d\d)$/.exec(error ?? "")?.[1];
   if (!status) return null;
-  if (status === "401") return "Apify rejected the server API token (401). Check APIFY_API_TOKEN in Vercel.";
-  if (status === "402") return "Apify rejected the run because of an account or billing limit (402). Check Apify billing.";
-  if (status === "403") return "Apify denied access to this actor (403). Check the API token and APIFY_ACTOR_ID in Vercel.";
-  if (status === "404") return "Apify could not find the configured actor (404). Check APIFY_ACTOR_ID in Vercel.";
-  if (status === "400" || status === "422") return `Apify rejected the actor input (${status}). Check the configured actor input schema.`;
-  return `Apify rejected the request (HTTP ${status}). Check the Apify token and actor configuration in Vercel.`;
+  if (status === "402") return "Apify reached an account limit (402). Check the account’s usage and billing.";
+  if (status === "401") return "Apify rejected the API token (401). Check the server’s token settings.";
+  if (status === "403") return "Apify denied the scan request (403). Check the token’s access to the actor.";
+  if (status === "404") return "Apify could not find the actor (404). Check the configured actor ID.";
+  if (status === "400" || status === "422") return `Apify rejected the scan request (${status}). Check the actor’s input settings.`;
+  return `Apify could not start this scan (${status}).`;
 }
 

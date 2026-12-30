@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import sharp from "sharp";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -23,7 +24,22 @@ await build({
 });
 await copyFile(new URL("panel.html", import.meta.url), new URL("panel.html", output));
 const manifest = connected ? "manifest.connected.json" : "manifest.json";
-await copyFile(new URL(manifest, import.meta.url), new URL("manifest.json", output));
+const config = JSON.parse(await readFile(new URL(manifest, import.meta.url), "utf8"));
+const icons = {};
+for (const size of [16, 24, 32, 48, 128]) {
+  const name = `icon-${size}.png`;
+  const target = new URL(name, output);
+  if (size === 32) {
+    await copyFile(new URL("../public/favicon.png", import.meta.url), target);
+  } else {
+    const source = fileURLToPath(new URL("../public/icon.png", import.meta.url));
+    await sharp(source).resize(size, size).png().toFile(fileURLToPath(target));
+  }
+  icons[size] = name;
+}
+config.icons = icons;
+config.action.default_icon = icons;
+await writeFile(new URL("manifest.json", output), JSON.stringify(config, null, 2) + "\n");
 if (connected) {
   const path = new URL("panel.html", output);
   await writeFile(path, (await readFile(path, "utf8")).replace(" · Preview", ""));

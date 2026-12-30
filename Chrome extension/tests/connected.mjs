@@ -97,10 +97,10 @@ try {
   await mkdir(output,{recursive:true});
   await panel.setViewportSize({width:340,height:645});
   await panel.screenshot({path:fileURLToPath(new URL("connected.png",output))});
-  await button("Start Apify scan").click();
+  await button("Find ads").click();
   await button("Cancel scan for this workspace").click();
   await wait("Scan cancelled.");
-  await button("Start Apify scan").click();
+  await button("Find ads").click();
   await wait("First ad arrived");
   assert.equal(await panel.getByRole("progressbar").getAttribute("value"),"1");
   await wait("Winner fixture");

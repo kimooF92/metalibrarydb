@@ -48,7 +48,7 @@ try {
   await page.goto(new URL("panel.html", worker.url()).href);
   await page.locator(".metrics").waitFor();
   assert.deepEqual(await page.locator(".metrics strong").allTextContents(), ["15","7","5","3"]);
-  const scan = button("Start Apify scan Demo");
+  const scan = button("Find ads Demo");
   await scan.click();
   await button("Cancel").click();
   await page.getByText(/Preview cancelled/).waitFor();

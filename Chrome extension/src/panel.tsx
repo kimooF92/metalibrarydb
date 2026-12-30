@@ -38,7 +38,7 @@ function ScanPreview() {
       <button onClick={() => setStep(-2)}>Cancel</button>
       <progress aria-label="Preview scan" value={step + 1} max={stages.length}/>
     </div> : <button className="primary wide" onClick={() => setStep(0)}>
-      <MagnifyingGlassIcon size={17} weight="bold"/> Start Apify scan <span>Demo</span>
+      <MagnifyingGlassIcon size={17} weight="bold"/> Find ads <span>Demo</span>
     </button>}
     <small role="status">{running ? "Simulation only · No credits used" :
       step === stages.length ? "Preview complete · " + countAds(sampleAds.length) + " found" :
