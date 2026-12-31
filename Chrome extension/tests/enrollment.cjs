@@ -46,7 +46,7 @@ const tx = {
         if(table===schema.workspaces) return [{id:job.workspaceId}];
         if(table===schema.creativeScans) {
           assert.ok(compiled(condition).params.includes(job.workspaceId));
-          return state.scans.length ? [{id:state.page.id}] : [];
+          return state.scans.length ? [state.page] : [];
         }
         if(table===schema.trackedPages) return state.page ? [state.page] : [];
         if(table===schema.queue) return running ? [{id:"active-desktop-job"}] : [];
@@ -73,8 +73,13 @@ const tx = {
       throw Error("Unexpected write");
     }};
   },
-  update(table){return {set(values){return {where:async()=>{
+  update(table){return {set(values){return {where:()=>{
     state.updates.push(Object.keys(values));
+    if (table === schema.trackedPages) {
+      Object.assign(state.page,{status:values.status,lastCreativeScan:job.result.capturedAt});
+      return {returning:async()=>[state.page]};
+    }
+    return Promise.resolve();
   }};}};},
 };
 db.transaction = async fn=>{
@@ -103,7 +108,9 @@ async function run() {
   const repeatedSave = await save({...payload,displayName:"Different label"});
   assert.equal(repeatedSave.status,200);
   assert.equal((await repeatedSave.json()).page.displayName,"Fixture brand");
-  assert.equal((await importExtensionSnapshot(job,records,false)).trackedPageId,page.id);
+  const importedPage = await importExtensionSnapshot(job,records,false);
+  assert.equal(importedPage.trackedPageId,page.id);
+  assert.equal(importedPage.page.status,"success");
   assert.equal(state.scans.length,1);
   reset();
   const first = await importExtensionSnapshot(job,records,false);

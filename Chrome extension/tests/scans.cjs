@@ -15,15 +15,20 @@ const {createSessionToken} = require("../../lib/auth");
 let imports = 0;
 const scheduledImports = [];
 require("../../lib/extension-import");
-require.cache[require.resolve("../../lib/extension-import")].exports = {importExtensionSnapshot:async (job,records,daily)=>{
+const importedJobs = [];
+require.cache[require.resolve("../../lib/extension-import")].exports = {
+  saveExtensionPage:async ()=>({page:{status:"pending"},created:true}),
+  importExtensionSnapshot:async (job,records,daily)=>{
   imports++;
+  importedJobs.push(job.scanId);
   if (job.autoImport) scheduledImports.push(job.autoImport);
   assert.equal(job.workspaceId,workspaceId);
   assert.equal(records.length,28);
   assert.deepEqual(records[0].mediaUrls,["https://video.xx.fbcdn.net/creative.mp4"]);
-  return {trackedPageId:workspaceId,importedAds:records.length,reused:imports>1};
+  return {trackedPageId:workspaceId,page:{status:"success"},importedAds:records.length,reused:imports>1};
 }};
 const {GET,POST} = require("../../app/api/extension/scan/[[...parts]]/route");
+const {POST:savePageRequest} = require("../../app/api/extension/[operation]/route");
 const webhook = require("../../app/api/webhooks/extension-scan/route");
 const {scanPointers,startScan} = require("../../lib/extension-scans");
 const {workspaces,scrapedProducts} = require("../../db/schema");
@@ -186,6 +191,16 @@ async function run(){
   assert.equal((await (await start()).json()).scanId,id);
   assert.equal(launches,1);
   assert.equal((await scanPointers({...scope,country:"FR"})).cachedScan,null);
+  const savePage = (country)=>savePageRequest(new Request("https://example.test/api/extension/save-page",{
+    method:"POST",headers:{...headers,"content-type":"application/json"},
+    body:JSON.stringify({workspaceId,pageId,country,displayName:"Fixture advertiser"}),
+  }));
+  const saveWithScan = await (await savePage(country)).json();
+  assert.equal(saveWithScan.importedAds,28);
+  assert.equal(saveWithScan.page.status,"success");
+  assert.equal(importedJobs.at(-1),id);
+  assert.equal((await (await savePage("FR")).json()).page.status,"pending");
+  assert.equal(launches,1);
   const previousVercelEnv = process.env.VERCEL_ENV;
   process.env.VERCEL_ENV = "preview";
   delete process.env.EXTENSION_PILOT_ORIGIN;

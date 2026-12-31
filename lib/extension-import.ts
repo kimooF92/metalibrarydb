@@ -61,21 +61,22 @@ export async function saveExtensionPage(scope:PageScope,displayName:string) {
   return result;
 }
 
-export async function importExtensionSnapshot(job:ImportSnapshot, records:ImportAd[], daily?:boolean) {
+export async function importExtensionSnapshot(job:ImportSnapshot, records:ImportAd[], daily?:boolean, nameHint?:string) {
   if (!job.result || records.length !== job.result.totalAds ||
       new Set(records.map(ad=>ad.adArchiveId)).size !== records.length ||
       records.some(ad=>ad.pageId !== job.pageId)) throw Error("invalid_snapshot");
   const result = await db.transaction(async tx=>{
     // Serialize imports for the same advertiser and workspace, including retries of a scan.
     await lockAdvertiser(tx,job);
-    const [receipt] = await tx.select({id:creativeScans.trackedPageId}).from(creativeScans)
+    const [receipt] = await tx.select(pageFields).from(creativeScans)
       .innerJoin(trackedPages,eq(creativeScans.trackedPageId,trackedPages.id))
       .where(and(eq(creativeScans.id,job.scanId),eq(trackedPages.workspaceId,job.workspaceId))).limit(1);
-    if (receipt) return {trackedPageId:receipt.id,importedAds:records.length,reused:true};
+    if (receipt) return {trackedPageId:receipt.id,page:receipt,created:false,importedAds:records.length,reused:true};
     let [page] = await findAdvertiser(tx,job);
     if (job.autoImport && page?.id !== job.autoImport) throw Error("brand_removed");
     const capturedAt = new Date(job.result!.capturedAt);
-    const displayName = cleanAdvertiserName(records.find(ad=>ad.pageName)?.pageName);
+    const displayName = cleanAdvertiserName(records.find(ad=>ad.pageName)?.pageName) || cleanAdvertiserName(nameHint);
+    const created = !page;
     if (!page) {
       page = await insertAdvertiser(tx,{pageId:job.pageId,workspaceId:job.workspaceId,country:job.country},{
         displayName,status:"success",daily:daily ?? false,
@@ -115,16 +116,16 @@ export async function importExtensionSnapshot(job:ImportSnapshot, records:Import
         observedAt:capturedAt,
       })));
     }
-    await tx.update(trackedPages).set({
-      lastCreativeScan:sql`greatest(${trackedPages.lastCreativeScan},${capturedAt})`,
+    const [savedPage] = await tx.update(trackedPages).set({
+      lastCreativeScan:sql`greatest(${trackedPages.lastCreativeScan},${capturedAt.toISOString()}::timestamptz)`,
       status:"success",updatedAt:new Date(),
       ...(displayName && (!page.displayName || page.displayName === "Page "+job.pageId) ? {displayName} : {}),
       ...(daily === undefined ? {} : {autoCreativeScan:daily,country:job.country}),
-    }).where(eq(trackedPages.id,page.id));
+    }).where(eq(trackedPages.id,page.id)).returning(pageFields);
     // Quarantine older pending desktop work when a brand is explicitly enrolled from Chrome.
     await tx.update(queue).set({status:"cancelled",failureReason:"extension_cloud_only",finishedAt:new Date()})
       .where(and(eq(queue.trackedPageId,page.id),eq(queue.status,"pending")));
-    return {trackedPageId:page.id,importedAds:records.length,reused:false};
+    return {trackedPageId:page.id,page:savedPage,created,importedAds:records.length,reused:false};
   });
   await invalidateWorkspaceEntities(job.workspaceId,["pages","stats"]).catch(()=>{});
   return {...result,dashboardPath:"/spy?trackedPageId="+result.trackedPageId};

@@ -2,8 +2,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { appSettings, trackedPages, workspaces } from "@/db/schema";
 import { checkExtension, reply } from "@/lib/extension-access";
-import { scanPointers } from "@/lib/extension-scans";
-import { saveExtensionPage } from "@/lib/extension-import";
+import { saveExtensionPageWithCachedScan, scanPointers } from "@/lib/extension-scans";
 import {
   checkLoginRateLimit, createSessionToken, recordFailedLogin,
   resetLoginRateLimit, timingSafeEqual,
@@ -33,11 +32,11 @@ export async function POST(request: Request) {
           typeof displayName !== "string" || displayName.length > 240)
         return reply({error:"invalid_context"},400);
       try {
-        const saved = await saveExtensionPage({workspaceId,pageId,country},displayName);
+        const saved = await saveExtensionPageWithCachedScan({workspaceId,pageId,country},displayName);
         return reply(saved,saved.created ? 201 : 200);
       } catch (error) {
         const code = error instanceof Error ? error.message : "";
-        if (code === "brand_already_registered") return reply({error:code},409);
+        if (code === "brand_already_registered" || code === "brand_scan_in_progress") return reply({error:code},409);
         if (code === "workspace_unavailable") return reply({error:code},403);
         return reply({error:"save_unavailable"},503);
       }

@@ -4,7 +4,7 @@ import { extractAdArchiveId, extractMedia, extractPageInfo, parseAdStartDate, ex
 import { reply } from "./extension-access";
 import { isFbCdnUrlExpired, isGenuineVideoUrl } from "./fb-cdn";
 import { extensionProductLookupLimit, matchExtensionProducts } from "./extension-products";
-import { importExtensionSnapshot, type ImportAd } from "./extension-import";
+import { importExtensionSnapshot, saveExtensionPage, type ImportAd } from "./extension-import";
 import { extensionLaunchOrigin } from "./extension-launch-config";
 import { extensionScanLimit, extensionScanPageSize as chunk } from "./extension-scan-limits";
 
@@ -320,6 +320,24 @@ async function snapshotAds(job:Job) {
   return pages.flatMap(page=>page ?? []).map(ad=>({
     ...ad,mediaUrls:(media?.[ad.adArchiveId] ?? []).map(file=>file.url).filter(url=>!!mediaUrl(url)),
   }));
+}
+
+export async function saveExtensionPageWithCachedScan(context:ScanContext,displayName:string) {
+  const redis = getRedis();
+  if (!redis) return saveExtensionPage(context,displayName);
+  const cached = await redis.get<{scanId:string}>(scope(context)+":cache");
+  if (cached) {
+    const job = await redis.get<Job>(key(cached.scanId));
+    if (job?.status === "succeeded" && job.result && Date.parse(job.result.expiresAt) > Date.now() &&
+        job.workspaceId === context.workspaceId && job.pageId === context.pageId && job.country === context.country) {
+      const records = await snapshotAds(job).catch((error:unknown)=>{
+        if (error instanceof Error && error.message === "expired") return null;
+        throw error;
+      });
+      if (records) return importExtensionSnapshot(job,records,undefined,displayName);
+    }
+  }
+  return saveExtensionPage(context,displayName);
 }
 
 async function importScheduledSnapshot(job:Job) {
