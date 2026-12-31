@@ -104,6 +104,7 @@ export async function importExtensionSnapshot(job:ImportSnapshot, records:Import
       }))).onConflictDoUpdate({target:ads.adArchiveId,set:{
         // Preserve existing full copy, permanent media and product associations.
         lastSeenAt:sql`greatest(${ads.lastSeenAt},excluded.last_seen_at)`,
+        linkUrl:sql`coalesce(nullif(${ads.linkUrl}, ''), excluded.link_url)`,
         mediaUrls:refresh.mediaUrls,thumbnailUrl:refresh.thumbnailUrl,
       }});
       const stored = await tx.select({id:ads.id,archiveId:ads.adArchiveId}).from(ads)
@@ -127,6 +128,6 @@ export async function importExtensionSnapshot(job:ImportSnapshot, records:Import
       .where(and(eq(queue.trackedPageId,page.id),eq(queue.status,"pending")));
     return {trackedPageId:page.id,page:savedPage,created,importedAds:records.length,reused:false};
   });
-  await invalidateWorkspaceEntities(job.workspaceId,["pages","stats"]).catch(()=>{});
+  await invalidateWorkspaceEntities(job.workspaceId,["pages","stats","spy_ads"]).catch(()=>{});
   return {...result,dashboardPath:"/spy?trackedPageId="+result.trackedPageId};
 }

@@ -6,7 +6,10 @@ Object.assign(process.env,{DATABASE_URL:"postgres://localhost:1/mock",
 const {db} = require("../../db");
 const schema = require("../../db/schema");
 require("../../lib/cache-service");
-require.cache[require.resolve("../../lib/cache-service")].exports = {invalidateWorkspaceEntities:async()=>{}};
+const invalidations = [];
+require.cache[require.resolve("../../lib/cache-service")].exports = {
+  invalidateWorkspaceEntities:async (workspaceId,entities)=>invalidations.push({workspaceId,entities}),
+};
 const {importExtensionSnapshot} = require("../../lib/extension-import");
 const {createSessionToken} = require("../../lib/auth");
 const {extensionId} = require("../../lib/extension-access");
@@ -25,10 +28,11 @@ const job = {
   result:{totalAds:1,capturedAt:"2026-12-31T00:01:00Z",coverage:"capped"},
 };
 const records = [{adArchiveId:"123",pageId:job.pageId,pageName:"Fixture brand",captionPrefix:"Captured copy",
-  startDate:null,isActive:true,copiesCount:2,mediaType:"video",
+  startDate:null,isActive:true,copiesCount:2,mediaType:"video",landingPath:"shop.example/products/fixture",
   mediaUrls:["https://video.xx.fbcdn.net/ad.mp4"]}];
 function reset() {
   state = {page:null,scans:[],ads:[],observations:[],updates:[]};
+  invalidations.length = 0;
   failObservations = running = false;
 }
 const tx = {
@@ -65,7 +69,12 @@ const tx = {
           [Object.fromEntries(Object.keys(fields).map(key=>[key,state.page[key] ?? null]))]})};
       }
       if(table===schema.creativeScans){state.scans.push(...rows);return Promise.resolve();}
-      if(table===schema.ads){state.ads.push(...rows);return {onConflictDoUpdate:async()=>{}};}
+      if(table===schema.ads){
+        state.ads.push(...rows);
+        return {onConflictDoUpdate:async ({set})=>{
+          assert.match(compiled(set.linkUrl).sql,/coalesce\(nullif\(.+"link_url", ''\), excluded\.link_url\)/);
+        }};
+      }
       if(table===schema.adObservations){
         if(failObservations)throw Error("simulated_database_failure");
         state.observations.push(...rows);return Promise.resolve();
@@ -117,6 +126,8 @@ async function run() {
   assert.equal(first.importedAds,1);
   assert.equal(state.page.autoCreativeScan,false);
   assert.equal(state.ads[0].mediaUrls[0],records[0].mediaUrls[0]);
+  assert.equal(state.ads[0].linkUrl,"https://shop.example/products/fixture");
+  assert.deepEqual(invalidations,[{workspaceId:job.workspaceId,entities:["pages","stats","spy_ads"]}]);
   assert.equal(state.scans.length,1);
   assert.equal(JSON.parse(state.scans[0].configSnapshot).source,"extension");
   assert.equal(JSON.parse(state.scans[0].configSnapshot).isFullScan,false);
