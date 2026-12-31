@@ -238,6 +238,8 @@ async function main() {
     }
   }
 
+  const { extensionCloudPage } = await import("../lib/extension-cloud-policy");
+  whereConditions.push(sql`not ${extensionCloudPage(sql`${trackedPages.id}`)}`);
   let candidatePages = await db.query.trackedPages.findMany({
     where: whereConditions.length > 0 ? and(...whereConditions) : undefined,
     orderBy: [asc(trackedPages.createdAt)],

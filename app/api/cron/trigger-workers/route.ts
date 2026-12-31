@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { trackedPages, activityNotifications } from "@/db/schema";
 import { sql } from "drizzle-orm";
 import { timingSafeEqual } from "@/lib/auth";
+import { runExtensionSchedule } from "@/lib/extension-scheduler";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -71,6 +72,10 @@ async function handleCronTrigger(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized cron request: missing valid CRON_SECRET or signature" }, { status: 401 });
     }
 
+    const extensionSchedule = isAuthorizedSecret || isQStashVerified || isDevBypass
+      ? await runExtensionSchedule().catch(() => ({started:0,available:false}))
+      : {started:0,available:false};
+
     const { searchParams } = new URL(req.url);
     const target = searchParams.get("target") || "worker"; // 'worker' | 'spy' | 'scraper' | 'all'
 
@@ -94,11 +99,13 @@ async function handleCronTrigger(req: NextRequest) {
         productScraper?: string;
         verifyFavorites?: string;
       };
+      extensionSchedule: typeof extensionSchedule;
     } = {
       supabaseKeepAlive: true,
       totalMonitoredPages: Number(dbCheck?.count || 0),
       target,
       githubActionsDispatched: {},
+      extensionSchedule,
     };
 
     // Helper to dispatch GitHub Action workflow

@@ -1,0 +1,111 @@
+// Isolated transaction tests. These exercise enrollment without production writes or paid calls.
+const assert = require("node:assert/strict");
+const {PgDialect} = require("drizzle-orm/pg-core");
+Object.assign(process.env,{DATABASE_URL:"postgres://localhost:1/mock",
+  UPSTASH_REDIS_REST_URL:"",UPSTASH_REDIS_REST_TOKEN:""});
+const {db} = require("../../db");
+const schema = require("../../db/schema");
+require("../../lib/cache-service");
+require.cache[require.resolve("../../lib/cache-service")].exports = {invalidateWorkspaceEntities:async()=>{}};
+const {importExtensionSnapshot} = require("../../lib/extension-import");
+const {extensionCloudPage} = require("../../lib/extension-cloud-policy");
+const {sql} = require("drizzle-orm");
+const dialect = new PgDialect();
+const compiled = value=>dialect.sqlToQuery(value);
+let state;
+let failObservations = false;
+let running = false;
+const job = {
+  scanId:"11111111-0000-4000-8000-000000000001",
+  workspaceId:"00000000-0000-4000-8000-000000000001",
+  pageId:"1299901419863901",country:"ALL",startedAt:"2026-12-31T00:00:00Z",
+  result:{totalAds:1,capturedAt:"2026-12-31T00:01:00Z",coverage:"capped"},
+};
+const records = [{adArchiveId:"123",pageId:job.pageId,pageName:"Fixture brand",captionPrefix:"Captured copy",
+  startDate:null,isActive:true,copiesCount:2,mediaType:"video",
+  mediaUrls:["https://video.xx.fbcdn.net/ad.mp4"]}];
+function reset() {
+  state = {page:null,scans:[],ads:[],observations:[],updates:[]};
+  failObservations = running = false;
+}
+const tx = {
+  async execute(query) {assert.match(compiled(query).sql,/pg_advisory_xact_lock/);},
+  select(fields) {
+    return {from(table) {
+      let condition;
+      const chain = {
+        innerJoin(){return chain;},
+        where(value){condition=value;return chain;},
+        limit(){return Promise.resolve(rows());},
+        then(resolve,reject){return Promise.resolve(rows()).then(resolve,reject);},
+      };
+      function rows() {
+        if(table===schema.workspaces) return [{id:job.workspaceId}];
+        if(table===schema.creativeScans) {
+          assert.ok(compiled(condition).params.includes(job.workspaceId));
+          return state.scans.length ? [{id:state.page.id}] : [];
+        }
+        if(table===schema.trackedPages) return state.page ? [state.page] : [];
+        if(table===schema.queue) return running ? [{id:"active-desktop-job"}] : [];
+        if(table===schema.ads) return state.ads.map(ad=>({id:"ad-database-id",archiveId:ad.adArchiveId}));
+        throw Error("Unexpected read");
+      }
+      return chain;
+    }};
+  },
+  insert(table) {
+    return {values(value) {
+      const rows = Array.isArray(value) ? value : [value];
+      if(table===schema.trackedPages) {
+        state.page={...value,id:"00000000-0000-4000-8000-000000000002"};
+        return {onConflictDoNothing:()=>({returning:async()=>[{id:state.page.id}]})};
+      }
+      if(table===schema.creativeScans){state.scans.push(...rows);return Promise.resolve();}
+      if(table===schema.ads){state.ads.push(...rows);return {onConflictDoUpdate:async()=>{}};}
+      if(table===schema.adObservations){
+        if(failObservations)throw Error("simulated_database_failure");
+        state.observations.push(...rows);return Promise.resolve();
+      }
+      throw Error("Unexpected write");
+    }};
+  },
+  update(table){return {set(values){return {where:async()=>{
+    state.updates.push(Object.keys(values));
+  }};}};},
+};
+db.transaction = async fn=>{
+  const before = structuredClone(state);
+  try{return await fn(tx);}catch(error){state=before;throw error;}
+};
+async function run() {
+  reset();
+  const first = await importExtensionSnapshot(job,records,false);
+  assert.equal(first.importedAds,1);
+  assert.equal(state.page.autoCreativeScan,false);
+  assert.equal(state.ads[0].mediaUrls[0],records[0].mediaUrls[0]);
+  assert.equal(state.scans.length,1);
+  assert.equal(JSON.parse(state.scans[0].configSnapshot).source,"extension");
+  assert.equal(JSON.parse(state.scans[0].configSnapshot).isFullScan,false);
+  assert.equal(state.observations[0].duplicationCount,2);
+  const repeated = await importExtensionSnapshot(job,records,false);
+  assert.equal(repeated.reused,true);
+  assert.equal(state.scans.length,1);
+  assert.equal(state.observations.length,1);
+  reset();failObservations=true;
+  await assert.rejects(importExtensionSnapshot(job,records),/simulated_database_failure/);
+  assert.equal(state.page,null);
+  assert.equal(state.scans.length,0);
+  assert.equal(state.ads.length,0);
+  reset();running=true;
+  await assert.rejects(importExtensionSnapshot(job,records),/brand_scan_in_progress/);
+  assert.equal(state.page,null);
+  reset();
+  await assert.rejects(importExtensionSnapshot({...job,autoImport:"removed-brand"},records),/brand_removed/);
+  assert.equal(state.page,null);
+  await assert.rejects(importExtensionSnapshot(job,[{...records[0],pageId:"wrong"}]),/invalid_snapshot/);
+  const policy = compiled(extensionCloudPage(sql`queue.tracked_page_id`)).sql;
+  assert.match(policy,/ec.tracked_page_id = queue.tracked_page_id/);
+  assert.match(policy,/"source":"extension"/);
+  console.log("Enrollment tests passed: receipt reuse, media import, partial rollback, active job guard and deleted brand guard.");
+}
+run().catch(error=>{console.error(error);process.exitCode=1;});

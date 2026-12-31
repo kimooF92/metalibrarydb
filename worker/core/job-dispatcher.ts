@@ -20,6 +20,7 @@ import { recordSuccessfulScan } from "../throttle";
 import { handleFailure, handleSuccess } from "../backoff";
 import { deleteCached, deleteByPrefix, invalidateWorkspaceEntities } from "../../lib/cache-service";
 import { broadcastScanStep } from "../../lib/realtime-scan";
+import { isExtensionCloudPage } from "../../lib/extension-cloud-policy";
 
 export interface JobDispatchContext {
   queueJob: any;
@@ -46,6 +47,11 @@ export interface JobDispatchResult {
 export async function dispatchQueueJob(ctx: JobDispatchContext): Promise<JobDispatchResult> {
   const { queueJob, trackedPage, discoveredPage, creativeScan, browserPage: page, ranJobs, isCountOnly } = ctx;
   const jobType = queueJob.jobType || "count";
+  if (queueJob.trackedPageId && await isExtensionCloudPage(queueJob.trackedPageId)) {
+    await db.update(queue).set({status:"cancelled",finishedAt:new Date(),failureReason:"extension_cloud_only"})
+      .where(eq(queue.id,queueJob.id));
+    return {success:false};
+  }
   const targetDisplayName =
     trackedPage?.displayName ||
     trackedPage?.id ||

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowSquareOutIcon, ChartBarIcon, LockIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, LockIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import "./panel.css";
 import "./connected.css";
 import { Scans, type Pointers } from "./scans";
+import { SavedAds, SavedProvider } from "./saved";
+import { appOrigin, sessionKey } from "./app-origin";
 
 type Workspace = { id: string; name: string };
 type Page = { displayName: string | null; status: string; currentResults: number | null; lastCreativeScan: string | null };
@@ -19,10 +21,9 @@ declare const chrome: {
     onActivated: Listener<() => void>;
     onUpdated: Listener<(id: number, change: { url?: string; status?: string }, tab: Tab) => void>;
   };
-  storage: { onChanged: Listener<(changes: { session?: { newValue?: unknown } }) => void> };
+  storage: { onChanged: Listener<(changes: Record<string,{ newValue?: unknown }>) => void> };
 };
 
-const host = "https://metalibrarydb.vercel.app";
 const library = "https://www.facebook.com/ads/library/";
 const errors: Record<string,string> = {
   admin_required: "An admin password is required.",
@@ -94,21 +95,25 @@ function Advertiser({ workspaceId, onLock }: { workspaceId: string; onLock: () =
   if (context === "search") return <section><h1>Choose an advertiser</h1>
     <p>Open a specific advertiser’s ads from the search results. A keyword search can include several brands.</p></section>;
   return <><section className="record">
-    <h2>Advertiser · {context.country}</h2>
-    <h1>{page?.displayName || "Page " + context.pageId}</h1>
-    {page?.displayName && <small>Page ID {context.pageId}</small>}
+    <div className="card-head">
+      <h2>Advertiser</h2>
+      <button className="link" onClick={() => setRetry(n=>n+1)}>Check again</button>
+    </div>
+    <h1>{page?.displayName || "Unsaved advertiser"}</h1>
+    <small className="page-id">Page ID {context.pageId}</small>
     {error || page === undefined ? <p role="alert">{errors[error || "unavailable"] || "Unable to check tracking."}</p>
       : page ? <>
-        <p className="Winners"><b>● In database</b></p>
+        <div className="row status-row">
+          <b className="Winners">● In database</b>
+          <a className="link" target="_blank" rel="noreferrer" href={appOrigin + "/spy/brand/" + context.pageId}>Open in dashboard <ArrowSquareOutIcon/></a>
+        </div>
         <details>
           <summary>Tracking details</summary>
           <div className="row"><span>Tracking status</span><b>{page.status || "Unknown"}</b></div>
           <div className="row"><span>Ad count</span><b>{page.currentResults ?? "Unknown"}</b></div>
           <div className="row"><span>Last creative scan</span><b>{page.lastCreativeScan ? new Date(page.lastCreativeScan).toLocaleString() : "Never"}</b></div>
-          <a className="primary wide" target="_blank" rel="noreferrer" href={host + "/spy/brand/" + context.pageId}>Open in dashboard <ArrowSquareOutIcon/></a>
         </details>
       </> : <p>Not in database for this workspace.</p>}
-    <button className="link" onClick={() => setRetry(n=>n+1)}>Check again</button>
   </section>
     {!error && page !== undefined && <Scans {...status.pointers} {...context} tabId={status.tabId} workspaceId={workspaceId} onLock={onLock}/>}
   </>;
@@ -120,6 +125,7 @@ function Connected() {
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
+  const [showSaved, setShowSaved] = useState(false);
   const sequence = useRef(0);
   const reset = useRef(() => {
     sequence.current++;
@@ -127,6 +133,7 @@ function Connected() {
     setWorkspace("");
     setBusy(false);
     setShow(false);
+    setShowSaved(false);
   }).current;
   function signOut() {
     reset();
@@ -146,8 +153,8 @@ function Connected() {
     setShow(false);
   }
   useEffect(() => {
-    function changed(changes: {session?: {newValue?:unknown}}) {
-      if (changes.session && !changes.session.newValue) reset();
+    function changed(changes: Record<string,{newValue?:unknown}>) {
+      if (changes[sessionKey] && !changes[sessionKey].newValue) reset();
     }
     chrome.storage.onChanged.addListener(changed);
     void load();
@@ -161,22 +168,29 @@ function Connected() {
   const error = session?.error;
   return <div className={dark ? "app connected dark" : "app connected"}>
     <header><div className="mast">
-      <div className="logo"><ChartBarIcon size={22} weight="fill"/></div>
-      <div><b>Meta Brand Result</b><small>Ad Library Scout</small></div>
-      <button className="link" aria-label={dark ? "Light theme" : "Dark theme"} onClick={() => {
-        localStorage.setItem("theme", dark ? "light" : "dark"); setDark(!dark);
-      }}>{dark ? <SunIcon/> : <MoonIcon/>}</button>
+      {session?.items ? <span className="Winners admin-pill">● Admin</span> : <small className="scout-label">Ad Library Scout</small>}
+      <div className="mast-actions">
+        {session?.items && <button className="link" onClick={signOut}><LockIcon/> Lock</button>}
+        <button className="link" aria-label={dark ? "Light theme" : "Dark theme"} onClick={() => {
+          localStorage.setItem("theme", dark ? "light" : "dark"); setDark(!dark);
+        }}>{dark ? <SunIcon/> : <MoonIcon/>}</button>
+      </div>
     </div></header>
     <main>
       {!session ? <section>Checking session…</section> : session.items ? <>
-        <section className="row identity"><b className="Winners">● Admin</b>
-          <button className="link" onClick={signOut}><LockIcon/> Lock</button></section>
-        <label>Workspace<select value={workspace} onChange={event => {
+        <label className="workspace-row">Workspace<select value={workspace} onChange={event => {
           setWorkspace(event.target.value); localStorage.setItem("workspace",event.target.value);
         }}>{session.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        {workspace ? <Advertiser key={workspace} workspaceId={workspace} onLock={reset}/> : <section>No workspaces found.</section>}
-        <button disabled={busy} onClick={() => void load()}>Refresh workspaces</button>
-        <footer>Session expires {new Date(session.expiresAt!).toLocaleString()}</footer>
+        {workspace ? <SavedProvider key={workspace} workspaceId={workspace}>
+          <button aria-pressed={showSaved} onClick={()=>setShowSaved(value=>!value)}>{showSaved ? "Return to advertiser" : "Saved"}</button>
+          <div hidden={showSaved}><Advertiser workspaceId={workspace} onLock={reset}/></div>
+          {showSaved && <SavedAds workspaceId={workspace} workspaceName={session.items.find(item=>item.id===workspace)?.name || "this workspace"}
+            onLock={reset} onAds={()=>{setShowSaved(false);requestAnimationFrame(()=>document.getElementById("research-tab-Ads")?.click());}}/>}
+        </SavedProvider> : <section>No workspaces found.</section>}
+        <footer className="row session-footer">
+          <span>Expires {new Date(session.expiresAt!).toLocaleString()}</span>
+          <button className="link" disabled={busy} onClick={() => void load()}>Refresh workspaces</button>
+        </footer>
       </> : error === "unavailable" || error === "workspace_denied" ? <section>
         <h1>Connection interrupted</h1>
         <p role="alert">{errors[error]}</p>

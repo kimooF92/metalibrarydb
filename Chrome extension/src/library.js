@@ -19,7 +19,7 @@ function archiveId(node) {
   return libraryId.exec(node.textContent.trim().replace(/\s+/g, " "))?.[1];
 }
 
-function createBadge(ad, download) {
+function createBadge(ad, act) {
   const header = document.createElement("div");
   header.className = badgeClass;
   header.dataset.status = ad.status;
@@ -31,6 +31,22 @@ function createBadge(ad, download) {
   top.append(status);
   const info = document.createElement("span");
   info.setAttribute("role","status");
+  if (ad.bookmark !== null) {
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = ad.bookmark ? "★" : "☆";
+    save.setAttribute("aria-label",ad.bookmark ? "Remove saved ad" : "Save ad");
+    save.setAttribute("aria-pressed",String(ad.bookmark));
+    save.onclick = event => {
+      event.preventDefault();
+      save.disabled = true;
+      act("save",ad.id,0,()=>{
+        save.disabled = false;
+        info.textContent = "Could not update saved ads";
+      });
+    };
+    top.append(save);
+  }
 
   if (ad.assets.length) {
     const picker = document.createElement("select");
@@ -45,13 +61,14 @@ function createBadge(ad, download) {
       event.stopPropagation();
       button.disabled = true;
       info.textContent = "Starting…";
-      download(ad.id,Number(picker.value || "0"), result => {
+      act("download",ad.id,Number(picker.value || "0"), result => {
         button.disabled = false;
         info.textContent = result.error ? "Download unavailable" : "Download started";
       });
     };
-    top.append(button,info);
+    top.append(button);
   }
+  top.append(info);
   for (const text of [ad.destination,ad.format]) {
     if (!text) continue;
     const chip = document.createElement("span");
@@ -118,7 +135,7 @@ chrome.runtime.onConnect.addListener(port => {
     for (const [card,id] of candidates) {
       const ad = ads.get(id);
       if (!ad || mounted.has(card)) continue;
-      const header = createBadge(ad,(adId,asset,done)=>{
+      const header = createBadge(ad,(type,adId,asset,done)=>{
         if (!advertiserMatches(context) || !card.isConnected ||
             ![...card.querySelectorAll("span,div")].some(node=>archiveId(node) === adId)) {
           done({error:"stale"});
@@ -126,7 +143,7 @@ chrome.runtime.onConnect.addListener(port => {
         }
         const requestId = ++nextRequest;
         pending.set(requestId,done);
-        port.postMessage({type:"download", adId, asset, requestId});
+        port.postMessage({type, adId, asset, requestId});
       });
       mounted.set(card,{id,header,ad});
       card.classList.add(cardClass);

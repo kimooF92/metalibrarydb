@@ -47,7 +47,7 @@ Implemented and tested with mocked API, database responses and tab events. Hoste
 
 ## Phase 3 · Cloud scans
 
-Implemented locally in the connected build. The [cloud adapter](../lib/extension-scans.ts) bypasses the dashboard dispatcher for both tracking states. Each job has a 100-record cap, a 120-second actor timeout and a 24-hour Redis snapshot. A completed snapshot remains available when a forced refresh fails. Review [setup and tests](README.md#phase-3-cloud-scans).
+Implemented in the connected build. The [cloud adapter](../lib/extension-scans.ts) bypasses the dashboard dispatcher for both tracking states. New jobs have a 100-record cap, a 120-second actor timeout and a 24-hour Redis snapshot. A completed snapshot remains available when a forced refresh fails. Review [setup and tests](README.md#phase-3-cloud-scans).
 
 Hosted checks still needed include Redis transaction behavior, callback delivery with the panel closed, country coverage and a budgeted actor run for each tracking state. No dashboard ingestion, product scraping or persistent enrollment is part of this phase.
 
@@ -55,11 +55,23 @@ Hosted checks still needed include Redis transaction behavior, callback delivery
 
 The connected v0.4.0 build includes format and destination filters, sorting, landing page groups, Library card badges and individual creative downloads. The local Chromium fixture covers French and English card labels, card reuse, 500 added cards with zero API requests, the badge toggle and the download handoff. Live Meta markup and media delivery still need manual verification. See the [manual test steps](README.md#phase-4-manual-test).
 
-## Phase 5 · Product matching in progress
+## Phase 5 · Product matching and brand enrollment
 
 The connected Summary tab can explicitly look up existing products for completed scan landing pages. The lookup uses the project's URL normalization and exact URL matches, limits results to the selected workspace and successful products, projects only small display fields, and caches results for five minutes. It starts no website scrape. Exact matching can leave older or differently normalized product URLs unmatched.
 
-Brand enrollment and importing scan ads into dashboard history remain pending. The existing creative dispatcher falls back to a local worker when Apify tokens are missing. Cloud-only routing must cover enrollment and recurring scheduling before the extension enables that flow. On-demand Firecrawl extraction remains pending.
+The connected build can enroll a brand and import its completed snapshot into dashboard history. The import reuses captured ads and does not launch another Apify run. Enrollment can opt into daily cloud scans, with at most two scheduled starts per UTC day across the app. Enrolled brands use cloud routing for dashboard scan requests and are excluded from desktop queue claims.
+
+The connected Chromium fixture and offline API tests cover enrollment, import retries, and cloud routing. Hosted enrollment, webhook delivery, and cron behavior still need verification. On-demand Firecrawl extraction remains pending.
+
+## Phase 6 · Saved ads and exports
+
+The connected build saves up to 100 ads per workspace in Chrome. Bookmarks sync between the panel and Library cards and remain available offline after unlocking. Separate downloads report completed, failed, and skipped files. ZIP exports are limited to 100 MB of media per archive. Excel exports include one row per selected ad, including ads without media. Expired snapshots fall back to saved previews and omit unavailable links.
+
+The export endpoint reads only selected ads from Redis and uses no provider or database calls. Deploy the updated endpoint with the extension before testing full captions and media on the hosted app. Older snapshots still export preview text.
+
+## Phase 7 · Pilot preparation
+
+The connected build supports a dedicated staging origin and produces a versioned unpacked package. The server can pause new extension scans while accepting callbacks for active runs. Follow the [pilot runbook](README.md#phase-7-pilot) before issuing the team package. Hosted deployment and live release gates must pass before rollout.
 
 ## Decisions before connecting services
 

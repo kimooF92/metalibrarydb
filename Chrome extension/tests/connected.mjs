@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { fileURLToPath } from "node:url";
-import { mkdir } from "node:fs/promises";
-const dist = fileURLToPath(new URL("../dist-connected", import.meta.url));
+import { mkdir, readFile } from "node:fs/promises";
+import { read as readArchive, find as findArchiveEntry } from "cfb";
+import exportRouteFixture from "./export-route-fixture.cjs";
+const pilotOrigin = process.env.EXTENSION_PILOT_ORIGIN;
+const appOrigin = pilotOrigin || "https://metalibrarydb.vercel.app";
+const sessionKey = pilotOrigin ? "session:"+appOrigin : "session";
+const scanId = "11111111-0000-4000-8000-000000000001";
+const workspaceId = "00000000-0000-4000-8000-000000000000";
+const exportPayloads = await exportRouteFixture(appOrigin,scanId,workspaceId);
+const dist = fileURLToPath(new URL(pilotOrigin ? "../dist-pilot" : "../dist-connected", import.meta.url));
 const context = await chromium.launchPersistentContext("", {
   channel:"chromium", headless:true, args:["--disable-extensions-except="+dist,"--load-extension="+dist],
 });
@@ -11,7 +19,7 @@ try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   assert.equal(new URL(worker.url()).hostname,"gmbadgakhnogfmibagglomgpeenhdhkf");
   await context.setOffline(true);
-  await worker.evaluate(() => {
+  await worker.evaluate(({appOrigin,scanId,workspaceId,exportPayloads}) => {
     chrome.downloads.download = async options => {
       globalThis.downloads = [...(globalThis.downloads || []),options];
       return 1;
@@ -19,7 +27,7 @@ try {
     globalThis.fetch = async (url, init) => {
       globalThis.apiCalls = (globalThis.apiCalls || 0)+1;
       const target = new URL(url);
-      if (target.origin !== "https://metalibrarydb.vercel.app" || init.credentials !== "omit" ||
+      if (target.origin !== appOrigin || init.credentials !== "omit" ||
           init.redirect !== "error" || init.headers["X-Extension-Id"] !== chrome.runtime.id) throw Error("request policy");
       if (target.pathname.endsWith("/auth")) {
         if (JSON.parse(init.body).password === "staff") return new Response(null,{status:403});
@@ -30,7 +38,6 @@ try {
       if (globalThis.disconnected) return new Response(null,{status:503});
       if (target.pathname.endsWith("/workspaces"))
         return Response.json({items:["A","B"].map((name,i) => ({name,id:i+"0000000-0000-4000-8000-000000000000"}))});
-      const scanId = "11111111-0000-4000-8000-000000000001";
       const summary = {scanId,startedAt:new Date().toISOString(),status:"running"};
       if (target.pathname.endsWith("/scan")) {
         if (!init.headers["Idempotency-Key"] || JSON.parse(init.body).country !== "TN") throw Error("bad launch");
@@ -38,8 +45,22 @@ try {
         return Response.json(summary);
       }
       if (target.pathname.endsWith("/cancel")) return Response.json({...summary,status:"cancelled"});
+      if (target.pathname.endsWith("/enroll")) {
+        if (init.method !== "POST" || init.headers["Idempotency-Key"] !== scanId ||
+            target.searchParams.get("daily") !== "false") throw Error("unsafe enrollment request");
+        return Response.json({trackedPageId:"00000000-0000-4000-8000-000000000001",importedAds:2});
+      }
       if (target.pathname.endsWith("/products")) return Response.json({checkedUrls:1,items:[
         {id:"product-fixture",title:"Saved product fixture",url:"https://shop.example/product",price:"25",currency:"TND"}]});
+      if (target.pathname.endsWith("/export")) {
+        if (globalThis.legacyExport) return Response.json({error:"not_found"},{status:404});
+        const text = target.searchParams.get("text") === "true";
+        if (target.pathname !== `/api/extension/scan/${scanId}/export` ||
+            target.searchParams.get("workspaceId") !== workspaceId ||
+            target.searchParams.getAll("adId").join(",") !== (text ? "123,124" : "123"))
+          throw Error("unexpected export request");
+        return Response.json(text ? exportPayloads.text : exportPayloads.media);
+      }
       if (target.pathname.endsWith(scanId) && !globalThis.previewShown) {
         globalThis.previewShown = true;
         return Response.json({...summary,captureLimit:100,preview:[
@@ -49,7 +70,8 @@ try {
         result:{totalAds:2,coverage:"full",capturedAt:new Date().toISOString()}});
       if (target.pathname.endsWith("/ads")) return Response.json({items:[
         {adArchiveId:"123",daysRunning:4,copiesCount:2,captionPrefix:"Winner fixture",mediaType:"video",
-          destinationKind:"website",landingPath:"shop.example/product",landingDomain:"shop.example",assets:[{kind:"video",index:0}]},
+          destinationKind:"website",landingPath:"shop.example/product",landingDomain:"shop.example",
+          assets:[{kind:"video",index:0},{kind:"image",index:1}]},
         {adArchiveId:"124",daysRunning:11,copiesCount:1,captionPrefix:"Scaling fixture",mediaType:"image",destinationKind:"messenger"},
       ],nextCursor:null});
       if (target.pathname.endsWith("/media") &&
@@ -61,11 +83,31 @@ try {
       return Response.json({page:{displayName:"Example brand",currentResults:0,status:"success"},
         cachedScan:globalThis.launches===2 ? {scanId,totalAds:2,capturedAt:new Date().toISOString()} : null});
     };
-  });
+  },{appOrigin,scanId,workspaceId,exportPayloads});
   const panel = await context.newPage();
   await panel.addInitScript(() => {
     chrome.tabs.query = async () => [{id:globalThis.fixtureTabId,url:globalThis.activeURL}];
     chrome.tabs.onActivated.addListener = handler => { globalThis.activate = handler; };
+    const startDownload = chrome.downloads.download.bind(chrome.downloads);
+    const searchDownloads = chrome.downloads.search.bind(chrome.downloads);
+    chrome.downloads.download = async options => {
+      globalThis.panelDownloads = [...(globalThis.panelDownloads ?? []),options];
+      if (options.filename.endsWith(".zip")) {
+        globalThis.zipDownloadId = await startDownload(options);
+        return globalThis.zipDownloadId;
+      }
+      return globalThis.panelDownloads.length + 100;
+    };
+    chrome.downloads.search = async ({id}) => id === globalThis.zipDownloadId
+      ? searchDownloads({id}) : [{state:id === 101 ? "interrupted" : "complete"}];
+    const fetchOriginal = globalThis.fetch.bind(globalThis);
+    globalThis.fetch = (url,options)=>{
+      if (url === "https://video.xx.fbcdn.net/ad.mp4")
+        return Promise.resolve(new Response(Uint8Array.of(1,2,3),{headers:{"Content-Type":"video/mp4"}}));
+      if (url === "https://video.xx.fbcdn.net/ad.png")
+        return Promise.resolve(new Response(Uint8Array.of(4,5),{headers:{"Content-Type":"image/png"}}));
+      return fetchOriginal(url,options);
+    };
   });
   await panel.goto(new URL("panel.html",worker.url()).href);
   const button = name => panel.getByRole("button",{name,exact:true});
@@ -90,6 +132,7 @@ try {
   assert.equal(await panel.getByLabel("App password").inputValue(),"");
   await login("admin-test-only");
   await wait("Find an advertiser");
+  assert.ok(await worker.evaluate(async key=>!!(await chrome.storage.local.get(key))[key],sessionKey));
   assert.ok(!JSON.stringify(await worker.evaluate(()=>chrome.storage.local.get())).includes("admin-test-only"));
   await activate(library+"");
   await wait("Choose an advertiser");
@@ -107,6 +150,9 @@ try {
   assert.equal(await panel.getByRole("progressbar").getAttribute("value"),"1");
   await wait("Winner fixture");
   assert.equal(await panel.getByRole("progressbar").count(),0);
+  assert.equal(await panel.getByLabel("Enable daily cloud scans").isChecked(),false);
+  await button("Add brand and import scan").click();
+  await wait("2 captured ads imported.");
   const tab = name => panel.getByRole("tab",{name,exact:true});
   assert.equal(await tab("Ads").getAttribute("aria-selected"),"true");
   assert.equal(await panel.locator(".creative-thumb").count(),2);
@@ -121,10 +167,38 @@ try {
   });
   assert.equal(captionFits,true);
   await tab("Download").click();
-  assert.equal(await panel.locator("article").count(),1);
+  await wait("2 ads · 2 files");
+  await button("Download 2 files").click();
+  await wait("1 completed, 1 failed, 0 skipped.");
+  await button("Retry failed files").click();
+  await wait("1 completed, 0 failed, 0 skipped.");
+  await button("Export Excel (.xlsx)").click();
+  await wait("Exported 2 ads.");
+  await panel.getByLabel("Save as").selectOption("zip");
+  await worker.evaluate(()=>{globalThis.legacyExport = true;});
+  await button("Download 2 files").click();
+  await wait("Bulk export is unavailable for this scan. Try individual downloads from the Ads tab.");
+  assert.equal(await panel.evaluate(()=>globalThis.panelDownloads.length),4);
+  await worker.evaluate(()=>{globalThis.legacyExport = false;});
+  await button("Download 2 files").click();
+  await wait("2 completed, 0 failed, 0 skipped.");
+  const zipPath = await panel.evaluate(async ()=>{
+    const [item] = await chrome.downloads.search({id:globalThis.zipDownloadId});
+    return item.filename;
+  });
+  const archive = readArchive(await readFile(zipPath),{type:"buffer"});
+  assert.deepEqual([...findArchiveEntry(archive,"123-1.mp4").content],[1,2,3]);
+  assert.deepEqual([...findArchiveEntry(archive,"123-2.png").content],[4,5]);
   const badges = meta.locator(".mbr-library-badge");
   await badges.nth(1).waitFor();
   assert.deepEqual(await badges.locator("strong").allTextContents(),["Winner · 4 days","Scaling · 11 days"]);
+  await badges.first().getByRole("button",{name:"Save ad",exact:true}).click();
+  await badges.first().getByRole("button",{name:"Remove saved ad",exact:true}).waitFor();
+  await tab("Ads").click();
+  await button("Remove saved ad").waitFor();
+  await button("Saved").click();
+  await wait("1 of 1 saved ads");
+  await button("Back to Ads").click();
   await badges.first().getByRole("button",{name:"Download"}).click();
   await badges.first().getByText("Download started").waitFor();
   assert.equal((await worker.evaluate(()=>globalThis.downloads))[0].filename,"Meta Brand Result/123-1.mp4");
@@ -172,6 +246,9 @@ try {
   await panel.waitForTimeout(350);
   await panel.getByLabel("Workspace").selectOption({label:"B"});
   await wait("Not in database for this workspace.");
+  await button("Saved").click();
+  await wait("No saved ads yet.");
+  await button("Return to advertiser").click();
   await panel.waitForTimeout(900);
   assert.equal(await panel.getByText("Example brand").count(),0);
   await worker.evaluate(()=>{globalThis.disconnected=true;});
@@ -190,7 +267,7 @@ try {
   await worker.evaluate(()=>{globalThis.rejectToken=true;});
   await activate(library+"12345");
   await wait("Unlock your workspace");
-  assert.equal(await worker.evaluate(async()=>!!(await chrome.storage.local.get()).session),false);
+  assert.equal(await worker.evaluate(async key=>!!(await chrome.storage.local.get(key))[key],sessionKey),false);
   await worker.evaluate(()=>{globalThis.rejectToken=false; globalThis.shortSession=true;});
   await login("admin-test-only");
   await wait("Not in database for this workspace.");

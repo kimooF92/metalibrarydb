@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { CreativeThumbnail, Research, type Ad as ResearchAd } from "./research";
+import { Enrollment } from "./enrollment";
+import { extensionScanLimit, extensionScanPageSize } from "../../lib/extension-scan-limits";
 
 type Snapshot = { totalAds:number; capturedAt:string; coverage:"full"|"capped" };
 export type Pointers = { activeScanId?:string; cachedScan?:Snapshot & {scanId:string}; scansAvailable?:boolean };
@@ -10,11 +12,19 @@ type Job = {scanId:string; status:string; startedAt:string; phase?:string; resul
 type Props = Pointers & {workspaceId:string; pageId:string; country:string; tabId?:number; onLock:()=>void};
 declare const chrome: {runtime:{sendMessage(message:object):Promise<Job>}};
 
+function formatAge(iso: string) {
+  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.floor(mins / 60)}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
 export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cachedScan,scansAvailable}:Props) {
   const [job,setJob] = useState<Job>();
   const [busy,setBusy] = useState(!!activeScanId);
   const [issue,setIssue] = useState("");
-  const [snapshot,setSnapshot] = useState<{ads:ResearchAd[];meta:Snapshot;scanId:string}>();
+  const [snapshot,setSnapshot] = useState<{ads:ResearchAd[];meta:Snapshot;scanId:string;captureLimit:number}>();
   const [elapsed,setElapsed] = useState(0);
   const current = useRef(0);
   const request = useRef<string | null>(null);
@@ -52,13 +62,15 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
       } else if (state.status === "succeeded" && state.result) {
         const records = new Map<string,ResearchAd>();
         let cursor:number|null = 0;
-        for (let i=0; i<4 && cursor !== null; i++) {
+        const pages = Math.max(1,Math.ceil(Math.min(extensionScanLimit,state.result.totalAds)/extensionScanPageSize));
+        for (let i=0; i<pages && cursor !== null; i++) {
           const page: Job = await send({type:"ads",scanId:state.scanId,cursor});
           for (const ad of page.items ?? []) records.set(ad.adArchiveId,ad);
           cursor = page.nextCursor ?? null;
         }
-        if (records.size !== state.result.totalAds) throw Error("incomplete");
-        setSnapshot({ads:[...records.values()],meta:state.result,scanId:state.scanId});
+        if (cursor !== null || records.size !== state.result.totalAds) throw Error("incomplete");
+        setSnapshot({ads:[...records.values()],meta:state.result,scanId:state.scanId,
+          captureLimit:state.captureLimit ?? state.result.totalAds});
       }
     } catch (err) {
       if (ticket !== current.current) return;
@@ -93,13 +105,12 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
 
   const cached = cachedScan && !snapshot && !running && !issue;
   const preview = job?.preview ?? [];
-  const cap = job?.captureLimit ?? 100;
+  const cap = job?.captureLimit ?? extensionScanLimit;
+  const scanLabel = busy ? "Connecting…" : request.current ? "Retry scan request" :
+    cachedScan || snapshot ? "Scan for new ads" : "Find ads";
   return <>
     <section className="cloud">
       <h2>Ad Library · {country} · Active ads</h2>
-      {cached && <button className="link" disabled={busy} onClick={()=>{
-        lastScan.current=cachedScan.scanId; void run("poll",cachedScan.scanId);
-      }}>Load cached scan · {cachedScan.totalAds} ads · {new Date(cachedScan.capturedAt).toLocaleString()}</button>}
       {running ? <>
         <p role="status">{job.cancelRequested ? "Cancelling" : job.status === "queued"
           ? elapsed >= 20 ? "Starting your scan" : "Waiting to start" :
@@ -114,13 +125,15 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         {job?.status === "failed" && <p role="alert">{job.error === "launch_unconfirmed"
           ? "We couldn't confirm that the scan started. Please check back before starting another scan."
           : providerFailure(job.error) ?? "Scan failed · " + job.error?.replaceAll("_"," ")}</p>}
-        <button disabled={busy || scansAvailable===false} className="primary wide"
-          onClick={()=>void run("scan")}><MagnifyingGlassIcon/>
-          {busy ? "Connecting…" : request.current ? "Retry scan request" :
-            cachedScan || snapshot ? "Scan for new ads" : "Find ads"}</button>
+        {cached && <button className="primary wide" disabled={busy} onClick={()=>{
+          lastScan.current=cachedScan.scanId; void run("poll",cachedScan.scanId);
+        }}>Load cached scan · {cachedScan.totalAds} ads</button>}
+        <button disabled={busy || scansAvailable===false} className={cached ? "link secondary-wide" : "primary wide"}
+          onClick={()=>void run("scan")}><MagnifyingGlassIcon/> {scanLabel}</button>
       </>}
       <small>{scansAvailable===false ? "Cloud scanning is unavailable." :
-        "Fresh scans use Apify credits. Cached results are free to load. Up to 100 ads · Saved for 24 hours."}</small>
+        cached ? `Cached ${formatAge(cachedScan.capturedAt)} (free) · Fresh scans use credits · Max ${extensionScanLimit} ads`
+          : `Cached 24h (free) · Fresh scans use credits · Max ${extensionScanLimit} ads`}</small>
       {issue && <p role="alert">{issue}</p>}
       {issue && lastScan.current && !request.current &&
         <button disabled={busy} onClick={()=>void run("poll",lastScan.current)}>Reconnect</button>}
@@ -137,8 +150,12 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
         </div>
       </article></li>)}</ul>
     </section>}
-    {snapshot && <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage}
-      capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>}
+    {snapshot && <>
+      <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage} captureLimit={snapshot.captureLimit}
+        capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>
+      <Enrollment key={"enroll-"+snapshot.scanId} workspaceId={workspaceId} scanId={snapshot.scanId}
+        captureLimit={snapshot.captureLimit} onLock={onLock}/>
+    </>}
   </>;
 }
 

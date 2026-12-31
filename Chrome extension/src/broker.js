@@ -1,6 +1,7 @@
 import "./background.js";
+import { appOrigin, sessionKey } from "./app-origin";
 
-const api = "https://metalibrarydb.vercel.app/api/extension/";
+const api = appOrigin + "/api/extension/";
 const storage = chrome.storage.local;
 const ready = storage.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 let generation = 0;
@@ -8,11 +9,11 @@ const locked = { error: "locked" };
 
 async function lock() {
   generation++;
-  await storage.remove("session");
+  await storage.remove(sessionKey);
   return locked;
 }
 
-async function request(path, { password, token, payload, requestId } = {}) {
+async function request(path, { password, token, payload, requestId, exportRequest } = {}) {
   const headers = { "X-Extension-Id": chrome.runtime.id };
   if (token) headers.Authorization = "Bearer " + token;
   if (password || payload) headers["Content-Type"] = "application/json";
@@ -25,7 +26,12 @@ async function request(path, { password, token, payload, requestId } = {}) {
   if (response.status === 429) return { error: "rate_limited", retry: Number(response.headers.get("Retry-After")) || 60 };
   if (response.status === 401) return { error: token ? "locked" : "invalid_password" };
   if (response.status === 403) return { error: token ? "workspace_denied" : "admin_required" };
+  if (response.status === 404 && exportRequest) return {error:"export_unavailable"};
   if (response.status === 410) return {error:"expired"};
+  if (response.status === 409) {
+    const body = await response.json().catch(()=>({}));
+    return {error:["brand_scan_in_progress","brand_already_registered"].includes(body.error) ? body.error : "conflict"};
+  }
   if (!response.ok) return { error: "unavailable" };
   return response.json();
 }
@@ -40,11 +46,11 @@ async function handle(message) {
     if (result.error) return result;
     const expiresAt = Date.parse(result.expiresAt);
     if (!result.token || !(expiresAt > Date.now())) return { error: "unavailable" };
-    await storage.set({ session: { token: result.token, expiresAt } });
+    await storage.set({ [sessionKey]: { token: result.token, expiresAt } });
     return { expiresAt };
   }
   const current = generation;
-  const { session } = await storage.get("session");
+  const { [sessionKey]: session } = await storage.get(sessionKey);
   if (!session) return locked;
   if (!(session.expiresAt > Date.now())) return lock();
   let path, payload, requestId;
@@ -62,12 +68,23 @@ async function handle(message) {
       requestId = message.requestId;
       payload = {workspaceId,pageId,country,url,forceRefresh:message.forceRefresh === true};
     }
-  } else if (["poll","cancel","ads","download","products"].includes(message.type)) {
+  } else if (["poll","cancel","ads","download","products","enroll","export"].includes(message.type)) {
     const {scanId,workspaceId,cursor} = message;
     if (![scanId,workspaceId].every(id=>/^[a-f0-9-]{36}$/.test(id))) return {error:"invalid_context"};
     const params = new URLSearchParams({workspaceId});
     if (message.type === "ads") params.set("cursor",String(cursor ?? 0));
-    if (message.type === "cancel") payload = {};
+    if (message.type === "export") {
+      if (!Array.isArray(message.adIds) || !message.adIds.length || message.adIds.length > 12 ||
+          message.adIds.some(id=>typeof id !== "string" || !/^\d{1,24}$/.test(id))) return {error:"invalid_request"};
+      for (const id of message.adIds) params.append("adId",id);
+      if (message.text === true) params.set("text","true");
+    }
+    if (message.type === "cancel" || message.type === "enroll") payload = {};
+    if (message.type === "enroll") {
+      requestId = scanId;
+      if (typeof message.daily !== "boolean") return {error:"invalid_request"};
+      params.set("daily",String(message.daily));
+    }
     let action = message.type;
     if (action === "download") {
       if (!/^\d{1,24}$/.test(message.adArchiveId) || !Number.isInteger(message.asset) ||
@@ -78,7 +95,7 @@ async function handle(message) {
     }
     path = "scan/"+scanId+(action === "poll" ? "" : "/"+action)+"?"+params;
   } else return { error: "unknown_command" };
-  const result = await request(path, { token: session.token, payload, requestId });
+  const result = await request(path, { token: session.token, payload, requestId, exportRequest:message.type === "export" });
   if (generation !== current) return locked;
   if (result.error === "locked" || session.expiresAt <= Date.now()) return lock();
   if (result.error && !result.status) return result;
