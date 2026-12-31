@@ -56,7 +56,7 @@ async function handle(message) {
   let path, payload, requestId;
   if (message.type === "workspaces") {
     path = "workspaces";
-  } else if (message.type === "status" || message.type === "scan") {
+  } else if (message.type === "status" || message.type === "scan" || message.type === "save-page") {
     const { workspaceId, pageId, country } = message;
     if (!/^\d{1,24}$/.test(pageId) || !/^(ALL|[A-Z]{2})$/.test(country) ||
         !/^[a-f0-9-]{36}$/i.test(workspaceId)) return { error: "invalid_context" };
@@ -67,6 +67,11 @@ async function handle(message) {
       path = "scan";
       requestId = message.requestId;
       payload = {workspaceId,pageId,country,url,forceRefresh:message.forceRefresh === true};
+    }
+    if (message.type === "save-page") {
+      if (typeof message.displayName !== "string" || message.displayName.length > 240) return {error:"invalid_context"};
+      path = "save-page";
+      payload = {workspaceId,pageId,country,displayName:message.displayName};
     }
   } else if (["poll","cancel","ads","download","products","enroll","export"].includes(message.type)) {
     const {scanId,workspaceId,cursor} = message;

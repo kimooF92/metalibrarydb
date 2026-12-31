@@ -187,7 +187,7 @@ export function BulkExport({rows,workspaceId,onLock,saved=false}:{
   }
 
   return <section className="bulk-export">
-    <h2>{saved ? "Export saved ads" : "Download and export"}</h2>
+    {!saved && <h2>Download and export</h2>}
     <fieldset disabled={!!progress}>
       <label>Folder<input value={folder} maxLength={64} onChange={event=>{
         setFolder(event.target.value);

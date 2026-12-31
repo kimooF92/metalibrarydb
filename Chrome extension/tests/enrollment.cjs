@@ -2,12 +2,15 @@
 const assert = require("node:assert/strict");
 const {PgDialect} = require("drizzle-orm/pg-core");
 Object.assign(process.env,{DATABASE_URL:"postgres://localhost:1/mock",
-  UPSTASH_REDIS_REST_URL:"",UPSTASH_REDIS_REST_TOKEN:""});
+  UPSTASH_REDIS_REST_URL:"",UPSTASH_REDIS_REST_TOKEN:"",AUTH_SECRET:"enrollment-test-key"});
 const {db} = require("../../db");
 const schema = require("../../db/schema");
 require("../../lib/cache-service");
 require.cache[require.resolve("../../lib/cache-service")].exports = {invalidateWorkspaceEntities:async()=>{}};
 const {importExtensionSnapshot} = require("../../lib/extension-import");
+const {createSessionToken} = require("../../lib/auth");
+const {extensionId} = require("../../lib/extension-access");
+const {POST} = require("../../app/api/extension/[operation]/route");
 const {extensionCloudPage} = require("../../lib/extension-cloud-policy");
 const {sql} = require("drizzle-orm");
 const dialect = new PgDialect();
@@ -58,7 +61,8 @@ const tx = {
       const rows = Array.isArray(value) ? value : [value];
       if(table===schema.trackedPages) {
         state.page={...value,id:"00000000-0000-4000-8000-000000000002"};
-        return {onConflictDoNothing:()=>({returning:async()=>[{id:state.page.id}]})};
+        return {onConflictDoNothing:()=>({returning:async fields=>
+          [Object.fromEntries(Object.keys(fields).map(key=>[key,state.page[key] ?? null]))]})};
       }
       if(table===schema.creativeScans){state.scans.push(...rows);return Promise.resolve();}
       if(table===schema.ads){state.ads.push(...rows);return {onConflictDoUpdate:async()=>{}};}
@@ -78,6 +82,29 @@ db.transaction = async fn=>{
   try{return await fn(tx);}catch(error){state=before;throw error;}
 };
 async function run() {
+  reset();
+  const payload = {workspaceId:job.workspaceId,pageId:job.pageId,country:job.country,displayName:"  Fixture   brand  "};
+  const token = await createSessionToken(60,"admin","extension");
+  const save = (body=payload,session=token)=>POST(new Request("https://example.test/api/extension/save-page",{
+    method:"POST",headers:{origin:"chrome-extension://"+extensionId,"x-extension-id":extensionId,
+      authorization:"Bearer "+session,"content-type":"application/json"},body:JSON.stringify(body),
+  }));
+  assert.equal((await save(payload,"invalid")).status,401);
+  assert.equal((await save({...payload,pageId:"invalid"})).status,400);
+  const created = await save();
+  assert.equal(created.status,201);
+  const {page} = await created.json();
+  assert.equal(page.displayName,"Fixture brand");
+  assert.equal(page.status,"pending");
+  assert.equal(state.page.autoCreativeScan,false);
+  assert.match(state.page.url,/#mbr-extension$/);
+  assert.equal(state.scans.length,0);
+  assert.deepEqual(state.updates,[]);
+  const repeatedSave = await save({...payload,displayName:"Different label"});
+  assert.equal(repeatedSave.status,200);
+  assert.equal((await repeatedSave.json()).page.displayName,"Fixture brand");
+  assert.equal((await importExtensionSnapshot(job,records,false)).trackedPageId,page.id);
+  assert.equal(state.scans.length,1);
   reset();
   const first = await importExtensionSnapshot(job,records,false);
   assert.equal(first.importedAds,1);
@@ -104,6 +131,7 @@ async function run() {
   assert.equal(state.page,null);
   await assert.rejects(importExtensionSnapshot(job,[{...records[0],pageId:"wrong"}]),/invalid_snapshot/);
   const policy = compiled(extensionCloudPage(sql`queue.tracked_page_id`)).sql;
+  assert.match(policy,/ep.id = queue.tracked_page_id/);
   assert.match(policy,/ec.tracked_page_id = queue.tracked_page_id/);
   assert.match(policy,/"source":"extension"/);
   console.log("Enrollment tests passed: receipt reuse, media import, partial rollback, active job guard and deleted brand guard.");

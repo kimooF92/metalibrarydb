@@ -5,8 +5,8 @@ declare const chrome: {runtime:{sendMessage(message:object):Promise<{
   trackedPageId?:string;importedAds?:number;error?:string;dashboardPath?:string;
 }>}};
 
-export function Enrollment({workspaceId,scanId,captureLimit,onLock}:{
-  workspaceId:string;scanId:string;captureLimit:number;onLock:()=>void;
+export function Enrollment({workspaceId,scanId,captureLimit,onLock,onImported}:{
+  workspaceId:string;scanId:string;captureLimit:number;onLock:()=>void;onImported:(id:string)=>void;
 }) {
   const [daily,setDaily] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -25,6 +25,7 @@ export function Enrollment({workspaceId,scanId,captureLimit,onLock}:{
       if (result.error === "locked") return onLock();
       if (!result.trackedPageId) throw Error(result.error);
       setSaved({id:result.trackedPageId,count:result.importedAds ?? 0});
+      onImported(result.trackedPageId);
     } catch (failure) {
       if (ticket !== current.current) return;
       const reason = failure instanceof Error ? failure.message : "";
@@ -37,19 +38,19 @@ export function Enrollment({workspaceId,scanId,captureLimit,onLock}:{
     }
   }
   return <section>
-    <h2>Track this brand</h2>
+    <h2>Import scan</h2>
     {saved ? <>
       <p role="status">{saved.count} captured ads imported.</p>
       <a href={appOrigin+"/spy?trackedPageId="+encodeURIComponent(saved.id)}
         target="_blank" rel="noreferrer">View brand in dashboard ↗</a>
     </> : <>
-      <p>Save the brand and this scan’s captured ads in the selected workspace.</p>
+      <p>Add this scan’s captured ads to the brand in your workspace.</p>
       <small>Captions contain up to 240 characters. Country and {captureLimit}-ad coverage limits apply.</small>
       <label><input type="checkbox" checked={daily} disabled={busy}
         onChange={event=>setDaily(event.target.checked)}/>Enable daily cloud scans</label>
       <small>Daily scans use Apify credits. The scheduler starts at most two brands per day across the app.</small>
       <button className="primary wide" disabled={busy} onClick={()=>void enroll()}>
-        {busy ? "Saving scan…" : "Add brand and import scan"}
+        {busy ? "Importing…" : "Import captured ads"}
       </button>
     </>}
     {error && <p role="alert">{error}</p>}

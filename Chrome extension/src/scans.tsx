@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { CreativeThumbnail, Research, type Ad as ResearchAd } from "./research";
+import { Research, type Ad as ResearchAd } from "./research";
+import { CreativeThumbnail } from "./creative-card";
 import { Enrollment } from "./enrollment";
 import { extensionScanLimit, extensionScanPageSize } from "../../lib/extension-scan-limits";
 
@@ -9,7 +10,10 @@ export type Pointers = { activeScanId?:string; cachedScan?:Snapshot & {scanId:st
 type Job = {scanId:string; status:string; startedAt:string; phase?:string; result?:Snapshot;
   preview?:Pick<ResearchAd,"adArchiveId"|"captionPrefix"|"mediaType"|"thumbnailUrl">[]; captureLimit?:number;
   cancelRequested?:boolean; error?:string; items?:ResearchAd[]; nextCursor?:number|null; retry?:number};
-type Props = Pointers & {workspaceId:string; pageId:string; country:string; tabId?:number; onLock:()=>void};
+type Props = Pointers & {
+  workspaceId:string;pageId:string;country:string;tabId?:number;onLock:()=>void;
+  onPageName:(name:string)=>void;onImported:(id:string)=>void;
+};
 declare const chrome: {runtime:{sendMessage(message:object):Promise<Job>}};
 
 function formatAge(iso: string) {
@@ -20,7 +24,7 @@ function formatAge(iso: string) {
   return new Date(iso).toLocaleDateString();
 }
 
-export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cachedScan,scansAvailable}:Props) {
+export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cachedScan,scansAvailable,onPageName,onImported}:Props) {
   const [job,setJob] = useState<Job>();
   const [busy,setBusy] = useState(!!activeScanId);
   const [issue,setIssue] = useState("");
@@ -69,8 +73,11 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
           cursor = page.nextCursor ?? null;
         }
         if (cursor !== null || records.size !== state.result.totalAds) throw Error("incomplete");
-        setSnapshot({ads:[...records.values()],meta:state.result,scanId:state.scanId,
-          captureLimit:state.captureLimit ?? state.result.totalAds});
+        const ads = [...records.values()];
+        const name = ads.find(ad=>ad.pageName)?.pageName;
+        if (name) onPageName(name);
+        setSnapshot({ads,meta:state.result,scanId:state.scanId,
+          captureLimit:state.captureLimit ?? extensionScanLimit});
       }
     } catch (err) {
       if (ticket !== current.current) return;
@@ -154,7 +161,7 @@ export function Scans({workspaceId,pageId,country,tabId,onLock,activeScanId,cach
       <Research key={snapshot.scanId} ads={snapshot.ads} coverage={snapshot.meta.coverage} captureLimit={snapshot.captureLimit}
         capturedAt={snapshot.meta.capturedAt} scope={{workspaceId,pageId,country,tabId,scanId:snapshot.scanId}} onLock={onLock}/>
       <Enrollment key={"enroll-"+snapshot.scanId} workspaceId={workspaceId} scanId={snapshot.scanId}
-        captureLimit={snapshot.captureLimit} onLock={onLock}/>
+        captureLimit={snapshot.captureLimit} onLock={onLock} onImported={onImported}/>
     </>}
   </>;
 }

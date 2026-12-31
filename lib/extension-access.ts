@@ -8,6 +8,7 @@ const methods: Record<string, string> = {
   "/api/extension/auth": "POST",
   "/api/extension/workspaces": "GET",
   "/api/extension/page-status": "GET",
+  "/api/extension/save-page": "POST",
   "/api/extension/scan": "POST",
 };
 

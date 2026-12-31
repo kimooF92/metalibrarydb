@@ -1,4 +1,5 @@
 import "./library.css";
+import {advertiserFromTitle,cleanAdvertiserName} from "../../lib/extension-advertiser";
 
 const libraryPath = /^\/ads\/library\/?$/;
 const libraryId = /^(?:Library ID|ID (?:dans|de) la bibliothèque)\s*:\s*(\d{1,24})$/i;
@@ -14,6 +15,32 @@ function advertiserMatches(context) {
     url.searchParams.get("view_all_page_id") === context.pageId &&
     (url.searchParams.get("country") || "ALL").toUpperCase() === context.country;
 }
+
+function detectedAdvertiserName(pageId) {
+  for (const link of document.querySelectorAll('a[href]')) {
+    let url;
+    try { url = new URL(link.href); } catch { continue; }
+    if (url.origin !== location.origin) continue;
+    const segments = url.pathname.split("/").filter(Boolean);
+    const profile = (segments.length === 1 && segments[0] === pageId) ||
+      (segments[0] === "profile.php" && url.searchParams.get("id") === pageId) ||
+      (["people","pages"].includes(segments[0]) && segments.at(-1) === pageId);
+    const library = libraryPath.test(url.pathname) && url.searchParams.get("view_all_page_id") === pageId;
+    if (!profile && !library) continue;
+    const name = cleanAdvertiserName(link.textContent);
+    if (name) return name;
+  }
+  const title = advertiserFromTitle(document.title);
+  if (title) return title;
+  const heading = document.querySelector("main h1, [role=main] h1");
+  return cleanAdvertiserName(heading?.textContent);
+}
+
+chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if (message?.type !== "mbr-advertiser-name" || sender.id !== chrome.runtime.id ||
+      sender.url !== chrome.runtime.getURL("panel.html")) return;
+  respond({displayName:advertiserMatches(message) ? detectedAdvertiserName(message.pageId) : ""});
+});
 
 function archiveId(node) {
   return libraryId.exec(node.textContent.trim().replace(/\s+/g, " "))?.[1];

@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { ads, adObservations, creativeScans, trackedPages, workspaces, queue } from "@/db/schema";
 import { invalidateWorkspaceEntities } from "./cache-service";
 import { buildAdConflictUpdateSet } from "./ad-upsert-utils";
+import { cleanAdvertiserName, extensionPageMarker } from "./extension-advertiser";
 
 export type ImportAd = {
   adArchiveId:string; pageId:string; pageName:string|null; captionPrefix:string;
@@ -16,32 +17,69 @@ export type ImportSnapshot = {
   autoImport?:string;
 };
 
+type PageScope = Pick<ImportSnapshot,"workspaceId"|"pageId"|"country">;
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+const pageFields = {
+  id:trackedPages.id,displayName:trackedPages.displayName,status:trackedPages.status,
+  currentResults:trackedPages.currentResults,lastCreativeScan:trackedPages.lastCreativeScan,
+};
+
+async function lockAdvertiser(tx:Transaction,scope:PageScope) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${scope.workspaceId+":"+scope.pageId}))`);
+  const [workspace] = await tx.select({id:workspaces.id}).from(workspaces)
+    .where(eq(workspaces.id,scope.workspaceId)).limit(1);
+  if (!workspace) throw Error("workspace_unavailable");
+}
+
+function findAdvertiser(tx:Transaction,scope:PageScope) {
+  return tx.select(pageFields).from(trackedPages)
+    .where(and(eq(trackedPages.pageId,scope.pageId),eq(trackedPages.workspaceId,scope.workspaceId))).limit(1);
+}
+
+async function insertAdvertiser(tx:Transaction,scope:PageScope,options:{
+  displayName:string;status:"pending"|"success";daily:boolean;
+}) {
+  const url = "https://www.facebook.com/ads/library/?view_all_page_id="+scope.pageId+
+    "&country="+scope.country+(options.status === "pending" ? extensionPageMarker : "");
+  const [page] = await tx.insert(trackedPages).values({
+    ...scope,url,searchType:"page",displayName:options.displayName || "Page "+scope.pageId,
+    status:options.status,autoCreativeScan:options.daily,
+  }).onConflictDoNothing().returning(pageFields);
+  if (!page) throw Error("brand_already_registered");
+  return page;
+}
+
+export async function saveExtensionPage(scope:PageScope,displayName:string) {
+  const result = await db.transaction(async tx=>{
+    await lockAdvertiser(tx,scope);
+    const [existing] = await findAdvertiser(tx,scope);
+    if (existing) return {page:existing,created:false};
+    const page = await insertAdvertiser(tx,scope,{displayName:cleanAdvertiserName(displayName),status:"pending",daily:false});
+    return {page,created:true};
+  });
+  if (result.created) await invalidateWorkspaceEntities(scope.workspaceId,["pages","stats"]).catch(()=>{});
+  return result;
+}
+
 export async function importExtensionSnapshot(job:ImportSnapshot, records:ImportAd[], daily?:boolean) {
   if (!job.result || records.length !== job.result.totalAds ||
       new Set(records.map(ad=>ad.adArchiveId)).size !== records.length ||
       records.some(ad=>ad.pageId !== job.pageId)) throw Error("invalid_snapshot");
   const result = await db.transaction(async tx=>{
     // Serialize imports for the same advertiser and workspace, including retries of a scan.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${job.workspaceId+":"+job.pageId}))`);
-    const [workspace] = await tx.select({id:workspaces.id}).from(workspaces)
-      .where(eq(workspaces.id,job.workspaceId)).limit(1);
-    if (!workspace) throw Error("workspace_unavailable");
+    await lockAdvertiser(tx,job);
     const [receipt] = await tx.select({id:creativeScans.trackedPageId}).from(creativeScans)
       .innerJoin(trackedPages,eq(creativeScans.trackedPageId,trackedPages.id))
       .where(and(eq(creativeScans.id,job.scanId),eq(trackedPages.workspaceId,job.workspaceId))).limit(1);
     if (receipt) return {trackedPageId:receipt.id,importedAds:records.length,reused:true};
-    let [page] = await tx.select({id:trackedPages.id}).from(trackedPages)
-      .where(and(eq(trackedPages.pageId,job.pageId),eq(trackedPages.workspaceId,job.workspaceId))).limit(1);
+    let [page] = await findAdvertiser(tx,job);
     if (job.autoImport && page?.id !== job.autoImport) throw Error("brand_removed");
-    const url = "https://www.facebook.com/ads/library/?view_all_page_id="+job.pageId+"&country="+job.country;
     const capturedAt = new Date(job.result!.capturedAt);
+    const displayName = cleanAdvertiserName(records.find(ad=>ad.pageName)?.pageName);
     if (!page) {
-      [page] = await tx.insert(trackedPages).values({
-        url,pageId:job.pageId,workspaceId:job.workspaceId,searchType:"page",country:job.country,
-        displayName:records.find(ad=>ad.pageName)?.pageName || "Page "+job.pageId,
-        status:"success",autoCreativeScan:daily ?? false,
-      }).onConflictDoNothing().returning({id:trackedPages.id});
-      if (!page) throw Error("brand_already_registered");
+      page = await insertAdvertiser(tx,{pageId:job.pageId,workspaceId:job.workspaceId,country:job.country},{
+        displayName,status:"success",daily:daily ?? false,
+      });
     }
     const [running] = await tx.select({id:queue.id}).from(queue)
       .where(and(eq(queue.trackedPageId,page.id),eq(queue.status,"running"))).limit(1);
@@ -80,6 +118,7 @@ export async function importExtensionSnapshot(job:ImportSnapshot, records:Import
     await tx.update(trackedPages).set({
       lastCreativeScan:sql`greatest(${trackedPages.lastCreativeScan},${capturedAt})`,
       status:"success",updatedAt:new Date(),
+      ...(displayName && (!page.displayName || page.displayName === "Page "+job.pageId) ? {displayName} : {}),
       ...(daily === undefined ? {} : {autoCreativeScan:daily,country:job.country}),
     }).where(eq(trackedPages.id,page.id));
     // Quarantine older pending desktop work when a brand is explicitly enrolled from Chrome.

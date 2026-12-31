@@ -1,4 +1,4 @@
-.connected header { padding-bottom:0 }
+.connected header { padding-bottom:0; z-index:3 }
 .connected .mast { padding:6px 12px; gap:8px; min-height:38px }
 .connected .scout-label { font-size:11.5px; font-weight:600; color:var(--muted) }
 .connected .mast-actions { margin-left:auto; display:flex; align-items:center; gap:6px }
@@ -18,6 +18,9 @@
 .connected .card-head h2 { margin-bottom:0 }
 .connected .card-head .link, .connected .status-row .link { margin-left:auto; padding:4px 8px; font-size:11.5px; text-decoration:none; border-radius:7px; color:var(--ink) }
 .connected .page-id { margin-top:1px; font-size:11.5px }
+.record .save-page { padding:5px 9px; white-space:nowrap }
+.record .page-name-input { gap:8px; padding:0 0 2px; color:var(--muted); font-size:12px }
+.record .page-name-input input { width:62%; padding:6px 8px; font-size:12px }
 .connected .status-row { margin:8px 0 4px; gap:8px }
 .connected .record .row:not(.status-row) { padding:7px 0; border-top:1px solid var(--line); font-size:12px }
 .connected .record .row b { text-align:right }
@@ -31,18 +34,50 @@
 .connected .metrics button[aria-pressed=true] { box-shadow:inset 0 -2px currentColor }
 .connected .metrics { margin-bottom:10px }
 .research-summary h2:not(:first-child) { margin-top:16px }
-.connected .research-tabs { margin:0; position:sticky; top:39px; z-index:1 }
+.connected .workspace-nav {
+  position:sticky; top:39px; z-index:2; margin:0; min-height:42px;
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px;
+  border:1px solid var(--line); background:var(--canvas);
+}
+.workspace-nav button { min-width:0; gap:6px; white-space:nowrap }
+.workspace-nav button[aria-pressed=true] { background:var(--surface); color:var(--blue); box-shadow:0 1px 3px #0002; font-weight:650 }
+.saved-nav-count { padding:0 5px; border-radius:9px; background:var(--hover); color:var(--ink); font-size:11px }
+.connected .research-tabs { margin:0; position:sticky; top:81px; z-index:1 }
 .copy .research-caption { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
 .creative-row { align-items:flex-start; padding-block:10px }
 .creative-thumb { flex:none; width:54px; aspect-ratio:1; display:grid; place-items:center; overflow:hidden; border-radius:8px; background:var(--hover); color:var(--muted) }
 .creative-thumb img { width:100%; height:100%; object-fit:cover }
 .creative-tags { display:flex; flex-wrap:wrap; gap:4px; margin:5px 0 }
 .creative-tags span { background:color-mix(in srgb,currentColor 9%,transparent); border-radius:5px; padding:2px 6px; font-size:11px }
-.creative-domain { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.creative-card { display:grid; align-items:start; gap:6px; padding-block:10px }
+.creative-content { display:flex; gap:10px; align-items:flex-start }
+.creative-card .creative-thumb { width:62px }
+.creative-facts { display:flex; flex-wrap:wrap; align-items:center; gap:3px 8px; margin-bottom:3px; color:var(--muted); font-size:11px }
+.creative-status { border-radius:5px; padding:1px 5px; background:color-mix(in srgb,currentColor 10%,transparent); font-weight:650 }
+.creative-context { display:flex; gap:6px; margin-top:3px; font-size:11.5px }
+.creative-context span + span::before { content:"·"; margin-inline-end:6px }
+.creative-format { flex:none; text-transform:capitalize }
+.creative-domain { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .connected .cards > h2 { margin:10px 0 0 }
-.research-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
-.research-actions .link { margin-left:0 }
-.research-actions select { max-width:110px; padding:4px }
+.research-actions { display:flex; flex-wrap:wrap; align-items:center; gap:3px 6px; min-width:0 }
+.research-actions button, .research-actions a { display:inline-flex; align-items:center; gap:4px; margin:0; padding:5px 6px; min-height:28px; font-size:11.5px }
+.research-actions a { text-decoration:none; border-radius:7px }
+.research-actions a:hover { text-decoration:underline; background:var(--hover) }
+.research-actions .bookmark-action { border:1px solid var(--line) }
+.creative-download { display:flex; align-items:center; gap:3px }
+.research-actions select { max-width:94px; padding:3px 2px; font-size:11px }
+.saved-overview p { margin:4px 0; color:var(--muted) }
+.saved-overview .saved-heading { gap:6px }
+.saved-manage { font-size:11.5px; color:var(--muted); padding:4px 6px }
+.saved-filters { display:grid; grid-template-columns:1.15fr 1fr; gap:8px; margin-top:8px }
+.saved-filters label { align-items:stretch; flex-direction:column; gap:3px; min-width:0; padding:0; color:var(--muted); font-size:11.5px }
+.saved-filters select { width:100%; min-width:0; color:var(--ink); padding:6px }
+.saved-confirm { margin-top:8px; padding:8px; border:1px solid var(--line); border-radius:8px }
+.saved-group-heading { padding-block:2px 6px; border-bottom:1px solid var(--line) }
+.saved-group-heading h2 { margin:0; font-size:13px; letter-spacing:0; text-transform:none; color:var(--ink) }
+.saved-group-heading small { flex:none }
+.saved-group .bookmark-action { margin-left:auto; color:var(--muted) }
+.saved-export > summary { padding:8px 12px; border:1px solid var(--line); border-radius:9px; background:var(--surface); font-weight:600 }
 .research-filters label { gap:6px }
 .connected details > summary { cursor:pointer; color:var(--muted); font-size:12px }
 .connected details[open] > summary { margin-bottom:7px }
