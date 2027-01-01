@@ -73,7 +73,8 @@ async function handleCronTrigger(req: NextRequest) {
     }
 
     const extensionSchedule = isAuthorizedSecret || isQStashVerified || isDevBypass
-      ? await runExtensionSchedule() : {started:0,available:false};
+      ? await runExtensionSchedule().catch(() => ({started:0,available:false}))
+      : {started:0,available:false};
 
     const { searchParams } = new URL(req.url);
     const target = searchParams.get("target") || "worker"; // 'worker' | 'spy' | 'scraper' | 'all'
