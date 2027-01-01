@@ -3,7 +3,7 @@ export const maxDuration = 60; // 60s max for serverless executions
 
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { scrapedProducts, ads } from "@/db/schema";
+import { scrapedProducts } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { validateApiSecret } from "@/lib/api-guard";
 import { isUuid } from "@/lib/utils";
@@ -37,7 +37,7 @@ export async function POST(
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
 
-    // 1. PRIMARY ENGINE: Trigger.dev Cloud Task ($0 Apify credits, runs Playwright in Docker)
+    let runId: string | undefined;
     if (process.env.TRIGGER_SECRET_KEY) {
       try {
         console.log(`[Product Ad Verify] Dispatching Trigger.dev task 'recheck-product-linked-ads' for product: ${id}...`);
@@ -45,6 +45,8 @@ export async function POST(
           productId: id,
           force: true,
         });
+
+        runId = handle.id;
 
         // Safe poll bounded to 22s to prevent Vercel Gateway Timeout (504/500)
         const startTime = Date.now();
@@ -68,47 +70,24 @@ export async function POST(
           });
         }
 
-        console.log(`[Product Ad Verify] Trigger.dev run ${handle.id} in progress, continuing asynchronously.`);
-        return NextResponse.json({
-          success: true,
-          isCompleted: false,
-          runId: handle.id,
-          productId: id,
-          productTitle: product.title,
-          message: "Verification running in background via Trigger.dev. Results will sync automatically.",
-        });
       } catch (triggerErr: any) {
-        console.error(`[Product Ad Verify] Trigger.dev dispatch error: ${triggerErr?.message}`);
+        console.error(`[Product Ad Verify] Trigger.dev error: ${triggerErr?.message}`);
       }
-    } else {
-      console.warn("[Product Ad Verify] TRIGGER_SECRET_KEY not set; falling back to database queue reset.");
     }
 
-    // 2. FALLBACK: Database reset for offline worker / local script pickup
-    const now = new Date();
-    const updatedAds = await db
-      .update(ads)
-      .set({
-        isArchived: false,
-        archivedAt: null,
-        updatedAt: now,
-      })
-      .where(eq(ads.productId, id))
-      .returning({ id: ads.id });
-
-    await db
-      .update(scrapedProducts)
-      .set({
-        updatedAt: now,
-      })
-      .where(eq(scrapedProducts.id, id));
-
+    if (!runId) {
+      return NextResponse.json(
+        { error: "Linked ad verification is unavailable. Try again later." },
+        { status: 503 },
+      );
+    }
     return NextResponse.json({
       success: true,
       isCompleted: false,
+      runId,
       productId: id,
-      resetAdsCount: updatedAds.length,
-      message: `Trigger.dev not active. Marked ${updatedAds.length} linked ads as pending for next worker scan.`,
+      productTitle: product.title,
+      message: "Verification running in background via Trigger.dev.",
     });
   } catch (error: any) {
     console.error("[Queue Verify API] Error:", error);
@@ -141,12 +120,10 @@ export async function GET(
     }
 
     if (!process.env.TRIGGER_SECRET_KEY) {
-      return NextResponse.json({
-        success: true,
-        isCompleted: true,
-        productId: id,
-        message: "Trigger.dev not configured",
-      });
+      return NextResponse.json(
+        { error: "Linked ad verification is unavailable. Try again later." },
+        { status: 503 },
+      );
     }
 
     const run = await runs.retrieve(runId);
@@ -157,7 +134,7 @@ export async function GET(
     if (run.isCompleted) {
       const output = run.output as RecheckProductLinkedAdsResult | undefined;
       return NextResponse.json({
-        success: run.status === "COMPLETED",
+        success: run.status === "COMPLETED" && output?.success === true,
         isCompleted: true,
         status: run.status,
         runId,
@@ -166,6 +143,7 @@ export async function GET(
         inactiveCount: output?.inactiveCount ?? 0,
         checkedCount: output?.checkedCount ?? 0,
         totalLinkedAds: output?.totalLinkedAds ?? 0,
+        error: output?.error,
         message: output?.message || `Run finished with status: ${run.status}`,
       });
     }

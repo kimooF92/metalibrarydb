@@ -356,18 +356,13 @@ export function ProductDetailsModal({
       });
 
       if (data.isCompleted) {
-        const activeText = `${data.activeCount ?? 0} active`;
-        const inactiveText = `${data.inactiveCount ?? 0} inactive`;
         showToast({
           type: "success",
           title: "Linked Ads Verified",
-          message: `Verified ${data.checkedCount ?? 0} ads (${activeText}, ${inactiveText}). Media refreshed.`,
+          message: data.message,
         });
 
-        const updated = applyVerifiedCountsToProduct(currentProduct, {
-          activeCount: data.activeCount,
-          inactiveCount: data.inactiveCount,
-        });
+        const updated = applyVerifiedCountsToProduct(currentProduct, data);
         setCurrentProduct(updated);
         onProductUpdate?.(updated);
         await fetchLinkedAds(currentProduct.id);

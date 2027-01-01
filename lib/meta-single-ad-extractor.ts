@@ -2,6 +2,7 @@ import type { Page, Response } from "playwright";
 
 export interface SingleAdExtractionOptions {
   timeoutMs?: number;
+  requireExplicitStatus?: boolean;
 }
 
 export interface SingleAdDomEvaluation {
@@ -72,10 +73,23 @@ export async function extractSingleAdFromPage(
   page.on("response", onResponse);
 
   try {
-    await page.goto(adArchiveUrl, {
+    const response = await page.goto(adArchiveUrl, {
       waitUntil: "domcontentloaded",
       timeout: timeoutMs,
     });
+
+    const blocked = response?.status() === 403 || response?.status() === 429;
+    if (response && !response.ok() && !blocked) {
+      throw new Error(`Meta Ad Library returned HTTP ${response.status()}.`);
+    }
+
+    if (blocked) {
+      return {
+        adArchiveId, adArchiveUrl, interceptedVideos, interceptedImages,
+        isRateLimited: true, isNotFound: false, isActive: false, isInactive: false,
+        cardImages: [], videoPoster: null, videoSrc: null, hasVideoElement: false,
+      };
+    }
 
     // Wait for Meta hydration / modal dialog rendering
     try {
@@ -162,7 +176,7 @@ export async function extractSingleAdFromPage(
       await page.waitForTimeout(2500);
     }
 
-    const evaluation: SingleAdDomEvaluation = await page.evaluate((targetId) => {
+    const evaluation: SingleAdDomEvaluation = await page.evaluate(({ targetId, requireExplicitStatus }) => {
       const bodyText = document.body
         ? document.body.innerText || document.body.textContent || ""
         : "";
@@ -189,104 +203,153 @@ export async function extractSingleAdFromPage(
         /no\s+ads?\s+match|no\s+results?\s+found|no\s+active\s+ads|ad\s+isn['’]?t\s+in\s+the\s+ad\s+library|ad\s+is\s+not\s+in\s+the\s+ad\s+library|aucun\s+résultat|sin\s+resultados|keine\s+ergebnisse|there\s+are\s+no\s+ads|0\s+matching\s+ads|0\s+ads\s+match|aucun\s+résultat\s+ne\s+correspond|ningún\s+anuncio\s+coincide|keine\s+anzeigen\s+stimmen|this\s+ad\s+has\s+expired|ad\s+not\s+found|ce\s+contenu\s+n'est\s+pas\s+disponible|ne\s+figure\s+pas\s+dans\s+la\s+bibliothèque|الإعلان\s+غير\s+موجود|\b0\s+results\b|~\s?0\s+results/i;
 
       let targetCard: HTMLElement | null = null;
-      const allDivs = Array.from(document.querySelectorAll("div"));
-
-      // 2. PRIORITY 1: Find the [role="dialog"] matching targetId (Meta may render a
-      // separate "Log in / Ad Library" dialog first in DOM order)
-      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
-      targetCard =
-        dialogs.find((d) => (d.innerText || "").includes(targetId)) ||
-        dialogs.find((d) => {
-          const t = d.innerText || "";
-          return (
-            (t.includes("Link to ad") ||
-              t.includes("Lien vers la publicité") ||
-              t.includes("This ad is from a URL") ||
-              t.includes("Cette publicité provient")) &&
-            (t.includes("Library ID") || t.includes("ID dans la bibliothèque"))
-          );
-        }) ||
-        null;
-
-      // 3. PRIORITY 2: Modal container div strictly containing targetId
-      if (!targetCard) {
-        const modalContainers = allDivs.filter((d) => {
-          const text = d.innerText || "";
-          const hasModalMarker =
-            text.includes("Lien vers la publicité") ||
-            text.includes("Cette publicité provient") ||
-            text.includes("This ad is from a URL") ||
-            text.includes("Link to ad");
-          return hasModalMarker && text.includes(targetId);
-        });
-
-        if (modalContainers.length > 0) {
-          modalContainers.sort(
-            (a, b) => (a.innerText || "").length - (b.innerText || "").length
-          );
-          targetCard =
-            modalContainers.find(
-              (d) =>
-                (d.innerText || "").length >= 80 &&
-                d.querySelector('img[src*="fbcdn"], img[src*="scontent"], video') !== null
-            ) ||
-            modalContainers.find((d) => (d.innerText || "").length >= 80) ||
-            modalContainers[0];
-        }
-      }
-
-      // 4. If no modal/dialog matched and Meta shows a zero-result / expired page banner,
-      // treat as not found before running generic card-div matching (prevents matching
-      // "No results found for <targetId>" text wrappers).
-      if (!targetCard && zeroAdRegex.test(bodyText)) {
-        return {
-          isRateLimited: false,
-          isNotFound: true,
-          isActive: false,
-          isInactive: true,
-          cardImages: [],
-          videoPoster: null,
-          videoSrc: null,
-          hasVideoElement: false,
+      const activeLabel = /^(?:active|actif|activo|aktiv|\u0646\u0634\u0637)$/im;
+      const inactiveLabel = /^(?:inactive|inactif|inactivo|inaktiv|\u063a\u064a\u0631 \u0646\u0634\u0637|ended|(?:this ad )?stopped running(?: on .+)?|not running|this ad is (?:inactive|not running|no longer running)\.?)[ \t]*$/im;
+      if (requireExplicitStatus) {
+        const libraryId = /(?:Library ID|ID dans la biblioth\u00e8que|Bibliotheks-ID|ID de la biblioteca|ID da biblioteca|\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0643\u062a\u0628\u0629)\s*[:\uFF1A]?\s*(\d+)/gi;
+        const adIdentity = {
+          idsIn(element: HTMLElement) {
+            return new Set(Array.from(element.innerText.matchAll(libraryId), (match) => match[1]));
+          },
+          matches(element: HTMLElement) {
+            const ids = adIdentity.idsIn(element);
+            return ids.size === 1 && ids.has(targetId);
+          },
         };
-      }
-
-      // 5. PRIORITY 3: Ad card container strictly containing targetId in visible text
-      if (!targetCard) {
-        const idRegex = new RegExp(
-          `(?:Library ID|ID dans la bibliothèque|Identifiant|Identificador|معرّف المكتبة|ID)\\s*[:\\s]\\s*${targetId}\\b`,
-          "i"
+        const adDialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+          (dialog) => dialog.getClientRects().length > 0 &&
+            (adIdentity.idsIn(dialog).size > 0 || /Link to ad|This ad is from a URL|Lien vers la publicit\u00e9|Cette publicit\u00e9 provient/i.test(dialog.innerText))
         );
+        const exactDialogs = adDialogs.filter(adIdentity.matches);
+        const innermostDialogs = exactDialogs.filter((dialog) =>
+          !exactDialogs.some((other) => other !== dialog && dialog.contains(other))
+        );
+        targetCard = innermostDialogs.length === 1 ? innermostDialogs[0] : null;
 
-        const candidateDivs = allDivs.filter((div) => {
-          const visibleText = div.innerText || "";
-          return idRegex.test(visibleText) || visibleText.includes(targetId);
-        });
+        if (!targetCard && !adDialogs.length) {
+          // Some direct links render inline. Stop before any container with mixed ad IDs.
+          const labels = Array.from(document.querySelectorAll<HTMLElement>("div, span, p, strong"))
+            .filter((element) =>
+              element.getClientRects().length > 0 && adIdentity.matches(element) &&
+              !Array.from(element.children).some((child) => child instanceof HTMLElement && adIdentity.matches(child))
+            );
+          for (const label of labels) {
+            for (let parent = label.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+              if (!adIdentity.matches(parent)) break;
+              if (
+                parent.querySelector('img[src*="fbcdn"], img[src*="cdninstagram"], video, [style*="background-image"]') ||
+                inactiveLabel.test(parent.innerText)
+              ) {
+                targetCard = parent;
+                break;
+              }
+            }
+            if (targetCard) break;
+          }
+        }
+        if (!targetCard && (adDialogs.length || libraryId.test(bodyText) || !zeroAdRegex.test(bodyText))) {
+          throw new Error("Could not verify Meta Library ID " + targetId + ".");
+        }
+      } else {
+        const allDivs = Array.from(document.querySelectorAll("div"));
 
-        if (candidateDivs.length > 0) {
-          candidateDivs.sort(
-            (a, b) => (a.innerText || "").length - (b.innerText || "").length
+        // 2. PRIORITY 1: Find the [role="dialog"] matching targetId (Meta may render a
+        // separate "Log in / Ad Library" dialog first in DOM order)
+        const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
+        targetCard =
+          dialogs.find((d) => (d.innerText || "").includes(targetId)) ||
+          dialogs.find((d) => {
+            const t = d.innerText || "";
+            return (
+              (t.includes("Link to ad") ||
+                t.includes("Lien vers la publicité") ||
+                t.includes("This ad is from a URL") ||
+                t.includes("Cette publicité provient")) &&
+              (t.includes("Library ID") || t.includes("ID dans la bibliothèque"))
+            );
+          }) ||
+          null;
+
+        // 3. PRIORITY 2: Modal container div strictly containing targetId
+        if (!targetCard) {
+          const modalContainers = allDivs.filter((d) => {
+            const text = d.innerText || "";
+            const hasModalMarker =
+              text.includes("Lien vers la publicité") ||
+              text.includes("Cette publicité provient") ||
+              text.includes("This ad is from a URL") ||
+              text.includes("Link to ad");
+            return hasModalMarker && text.includes(targetId);
+          });
+
+          if (modalContainers.length > 0) {
+            modalContainers.sort(
+              (a, b) => (a.innerText || "").length - (b.innerText || "").length
+            );
+            targetCard =
+              modalContainers.find(
+                (d) =>
+                  (d.innerText || "").length >= 80 &&
+                  d.querySelector('img[src*="fbcdn"], img[src*="scontent"], video') !== null
+              ) ||
+              modalContainers.find((d) => (d.innerText || "").length >= 80) ||
+              modalContainers[0];
+          }
+        }
+
+        // 4. If no modal/dialog matched and Meta shows a zero-result / expired page banner,
+        // treat as not found before running generic card-div matching (prevents matching
+        // "No results found for <targetId>" text wrappers).
+        if (!targetCard && zeroAdRegex.test(bodyText)) {
+          return {
+            isRateLimited: false,
+            isNotFound: true,
+            isActive: false,
+            isInactive: true,
+            cardImages: [],
+            videoPoster: null,
+            videoSrc: null,
+            hasVideoElement: false,
+          };
+        }
+
+        // 5. PRIORITY 3: Ad card container strictly containing targetId in visible text
+        if (!targetCard) {
+          const idRegex = new RegExp(
+            `(?:Library ID|ID dans la bibliothèque|Identifiant|Identificador|معرّف المكتبة|ID)\\s*[:\\s]\\s*${targetId}\\b`,
+            "i"
           );
 
-          for (const candidate of candidateDivs) {
-            const cText = candidate.innerText || "";
-            if (cText.length > 12000) continue;
-            const hasCardLabels =
-              /Sponsored|Sponsorisé|Started running|Lancé le|Active|Inactive|Inactif|Actif|نشط|غير نشط|See ad details|Voir les détails/i.test(
-                cText
-              );
-            const hasMedia =
-              candidate.querySelector('img[src*="fbcdn"], img[src*="scontent"], video') !==
-              null;
-            if (hasCardLabels || hasMedia) {
-              targetCard = candidate as HTMLDivElement;
-              break;
-            }
-          }
+          const candidateDivs = allDivs.filter((div) => {
+            const visibleText = div.innerText || "";
+            return idRegex.test(visibleText) || visibleText.includes(targetId);
+          });
 
-          if (!targetCard) {
-            targetCard = (candidateDivs.find((d) => (d.innerText || "").length >= 80) ||
-              candidateDivs[0]) as HTMLDivElement;
+          if (candidateDivs.length > 0) {
+            candidateDivs.sort(
+              (a, b) => (a.innerText || "").length - (b.innerText || "").length
+            );
+
+            for (const candidate of candidateDivs) {
+              const cText = candidate.innerText || "";
+              if (cText.length > 12000) continue;
+              const hasCardLabels =
+                /Sponsored|Sponsorisé|Started running|Lancé le|Active|Inactive|Inactif|Actif|نشط|غير نشط|See ad details|Voir les détails/i.test(
+                  cText
+                );
+              const hasMedia =
+                candidate.querySelector('img[src*="fbcdn"], img[src*="scontent"], video') !==
+                null;
+              if (hasCardLabels || hasMedia) {
+                targetCard = candidate as HTMLDivElement;
+                break;
+              }
+            }
+
+            if (!targetCard) {
+              targetCard = (candidateDivs.find((d) => (d.innerText || "").length >= 80) ||
+                candidateDivs[0]) as HTMLDivElement;
+            }
           }
         }
       }
@@ -324,12 +387,14 @@ export async function extractSingleAdFromPage(
         };
       }
 
-      const isInactive = /Inactive|Inactif|Inactivo|Inaktiv|غير نشط/i.test(cardText);
+      const isInactive = requireExplicitStatus
+        ? inactiveLabel.test(cardText)
+        : /Inactive|Inactif|Inactivo|Inaktiv|غير نشط/i.test(cardText);
       const isActive =
         !isInactive &&
-        /Active|Actif|Activo|Aktiv|نشط|Started running|Lancé le|En cours|Diffusé/i.test(
-          cardText
-        );
+        (requireExplicitStatus
+          ? activeLabel.test(cardText)
+          : /Active|Actif|Activo|Aktiv|نشط|Started running|Lancé le|En cours|Diffusé/i.test(cardText));
 
       // 6. Extract creative images strictly from targetCard
       const allImgs = Array.from(
@@ -407,7 +472,7 @@ export async function extractSingleAdFromPage(
         videoSrc,
         hasVideoElement,
       };
-    }, adArchiveId);
+    }, { targetId: adArchiveId, requireExplicitStatus: options.requireExplicitStatus });
 
     return {
       adArchiveId,

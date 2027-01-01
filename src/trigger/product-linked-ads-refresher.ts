@@ -50,7 +50,7 @@ export interface RecheckProductLinkedAdsResult {
 export async function recheckProductLinkedAds(
   options: RecheckProductLinkedAdsOptions
 ): Promise<RecheckProductLinkedAdsResult> {
-  const { productId, force } = options;
+  const { productId } = options;
 
   if (!productId) {
     return {
@@ -135,7 +135,8 @@ export async function recheckProductLinkedAds(
 
   // Filter ads with valid archive ID, bounded to max 12 ads to keep execution within serverless/Trigger budgets
   const adsToCheck = linkedAds
-    .filter((a) => a.adArchiveId && a.adArchiveId.trim().length > 0)
+    .filter((ad) => /^\d+$/.test(ad.adArchiveId?.trim() || ""))
+    .sort((a, b) => Number(Boolean(a.isArchived)) - Number(Boolean(b.isArchived)) || a.id.localeCompare(b.id))
     .slice(0, 12);
 
   const isHeadless = process.env.PLAYWRIGHT_HEADLESS !== "false";
@@ -189,9 +190,8 @@ export async function recheckProductLinkedAds(
     });
 
     for (const ad of adsToCheck) {
-      const archiveId = ad.adArchiveId!;
+      const archiveId = ad.adArchiveId.trim();
       const previousStatus: "active" | "inactive" = ad.isArchived ? "inactive" : "active";
-      const adArchiveUrl = `https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=${archiveId}`;
 
       let page: Page | null = null;
 
@@ -200,6 +200,7 @@ export async function recheckProductLinkedAds(
 
         const evaluation = await extractSingleAdFromPage(page, archiveId, {
           timeoutMs: parseInt(process.env.PAGE_TIMEOUT || "30000", 10),
+          requireExplicitStatus: true,
         });
 
         if (evaluation.isRateLimited) {
@@ -215,27 +216,27 @@ export async function recheckProductLinkedAds(
             thumbnailRefreshed: false,
             error: "Rate limited or CAPTCHA encountered",
           });
-          continue;
+          break;
         }
 
         if (evaluation.isNotFound) {
+          await db.transaction(async (tx) => {
+            await tx
+              .update(adObservations)
+              .set({ isActive: false, observedAt: now })
+              .where(eq(adObservations.adId, ad.id));
+
+            await tx
+              .update(ads)
+              .set({
+                isArchived: true,
+                archivedAt: ad.archivedAt || now,
+                updatedAt: now,
+              })
+              .where(eq(ads.id, ad.id));
+          });
           notFoundCount++;
           inactiveCount++;
-
-          await db
-            .update(adObservations)
-            .set({ isActive: false, observedAt: now })
-            .where(eq(adObservations.adId, ad.id));
-
-          await db
-            .update(ads)
-            .set({
-              isArchived: true,
-              archivedAt: ad.archivedAt || now,
-              lastSeenAt: now,
-              updatedAt: now,
-            })
-            .where(eq(ads.id, ad.id));
 
           updatedAds.push({
             adId: ad.id,
@@ -247,74 +248,75 @@ export async function recheckProductLinkedAds(
             videoRefreshed: false,
             thumbnailRefreshed: false,
           });
-          continue;
-        }
-
-        const isAdActive = evaluation.isActive && !evaluation.isInactive;
-        if (isAdActive) {
-          activeCount++;
         } else {
-          inactiveCount++;
-        }
+          if (!evaluation.isActive && !evaluation.isInactive) {
+            throw new Error("Meta did not show a clear delivery status for this ad.");
+          }
+          const isAdActive = evaluation.isActive;
 
-        // Consolidate media safely using deterministic utility
-        const consolidated = consolidateRefreshedMedia({
-          existingMediaUrls: ad.mediaUrls,
-          existingThumbnailUrl: ad.thumbnailUrl,
-          existingMediaType: ad.mediaType,
-          cardImages: evaluation.cardImages,
-          videoSrc: evaluation.videoSrc,
-          videoPoster: evaluation.videoPoster,
-          hasVideoElement: evaluation.hasVideoElement,
-          interceptedVideos: evaluation.interceptedVideos,
-          isNotFound: false,
-        });
+          // Consolidate media safely using deterministic utility
+          const consolidated = consolidateRefreshedMedia({
+            existingMediaUrls: ad.mediaUrls,
+            existingThumbnailUrl: ad.thumbnailUrl,
+            existingMediaType: ad.mediaType,
+            cardImages: evaluation.cardImages,
+            videoSrc: evaluation.videoSrc,
+            videoPoster: evaluation.videoPoster,
+            hasVideoElement: evaluation.hasVideoElement,
+            interceptedVideos: evaluation.interceptedVideos,
+            isNotFound: false,
+          });
 
-        const resolvedMediaType = resolveRefreshedMediaType({
-          existingMediaType: ad.mediaType,
-          discoveredVideoUrl: consolidated.discoveredVideoUrl,
-          hasVideoElement: evaluation.hasVideoElement,
-          updatedMediaUrls: consolidated.updatedMediaUrls,
-        });
+          const resolvedMediaType = resolveRefreshedMediaType({
+            existingMediaType: ad.mediaType,
+            discoveredVideoUrl: consolidated.discoveredVideoUrl,
+            hasVideoElement: evaluation.hasVideoElement,
+            updatedMediaUrls: consolidated.updatedMediaUrls,
+          });
 
-        if (consolidated.videoRefreshed || consolidated.thumbnailRefreshed) {
-          refreshedMediaCount++;
-        }
+          // Update adObservations and ads table
+          await db.transaction(async (tx) => {
+            await tx
+              .update(adObservations)
+              .set({
+                isActive: isAdActive,
+                observedAt: now,
+              })
+              .where(eq(adObservations.adId, ad.id));
 
-        // Update adObservations and ads table
-        await db
-          .update(adObservations)
-          .set({
+            await tx
+              .update(ads)
+              .set({
+                mediaType: resolvedMediaType,
+                mediaUrls: consolidated.updatedMediaUrls,
+                thumbnailUrl: consolidated.updatedThumbnailUrl,
+                updatedAt: now,
+                isArchived: !isAdActive,
+                archivedAt: isAdActive ? null : (ad.archivedAt || now),
+                lastSeenAt: isAdActive ? now : ad.lastSeenAt,
+              })
+              .where(eq(ads.id, ad.id));
+          });
+
+          if (isAdActive) activeCount++;
+          else inactiveCount++;
+          if (consolidated.videoRefreshed || consolidated.thumbnailRefreshed) {
+            refreshedMediaCount++;
+          }
+
+          updatedAds.push({
+            adId: ad.id,
+            adArchiveId: archiveId,
+            previousStatus,
+            currentStatus: isAdActive ? "active" : "inactive",
             isActive: isAdActive,
-            observedAt: now,
-          })
-          .where(eq(adObservations.adId, ad.id));
-
-        await db
-          .update(ads)
-          .set({
-            mediaType: resolvedMediaType,
-            mediaUrls: consolidated.updatedMediaUrls,
-            thumbnailUrl: consolidated.updatedThumbnailUrl,
-            updatedAt: now,
             isArchived: !isAdActive,
-            archivedAt: isAdActive ? null : (ad.archivedAt || now),
-            lastSeenAt: isAdActive ? now : ad.lastSeenAt,
-          })
-          .where(eq(ads.id, ad.id));
-
-        updatedAds.push({
-          adId: ad.id,
-          adArchiveId: archiveId,
-          previousStatus,
-          currentStatus: isAdActive ? "active" : "inactive",
-          isActive: isAdActive,
-          isArchived: !isAdActive,
-          videoRefreshed: consolidated.videoRefreshed,
-          thumbnailRefreshed: consolidated.thumbnailRefreshed,
-          refreshedVideoUrl: consolidated.discoveredVideoUrl,
-          refreshedThumbnailUrl: consolidated.discoveredThumbnailUrl,
-        });
+            videoRefreshed: consolidated.videoRefreshed,
+            thumbnailRefreshed: consolidated.thumbnailRefreshed,
+            refreshedVideoUrl: consolidated.discoveredVideoUrl,
+            refreshedThumbnailUrl: consolidated.discoveredThumbnailUrl,
+          });
+        }
       } catch (singleErr: any) {
         errorCount++;
         updatedAds.push({
@@ -354,8 +356,11 @@ export async function recheckProductLinkedAds(
       deleteByPrefix("cache:stats:"),
     ]);
 
+    const verifiedCount = activeCount + inactiveCount;
+    const unverifiedCount = linkedAds.length - verifiedCount;
+    const message = `Verified ${verifiedCount} of ${linkedAds.length} linked ads (${activeCount} active, ${inactiveCount} inactive).`;
     return {
-      success: true,
+      success: verifiedCount > 0,
       productId,
       productTitle: product.title,
       totalLinkedAds: linkedAds.length,
@@ -367,7 +372,8 @@ export async function recheckProductLinkedAds(
       errorCount,
       refreshedMediaCount,
       updatedAds,
-      message: `Verified ${updatedAds.length} linked ads (${activeCount} active, ${inactiveCount} inactive/ended).`,
+      message: unverifiedCount ? `${message} ${unverifiedCount} could not be verified in this run.` : message,
+      error: verifiedCount === 0 ? updatedAds.find((ad) => ad.error)?.error ?? "No linked ads could be verified." : undefined,
     };
   } catch (err: any) {
     console.error(`[Recheck Product Linked Ads Error for ${productId}]:`, err);

@@ -32,8 +32,8 @@ export async function requestProductAdVerification(
     error: "Failed to parse verification response",
   }));
 
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to trigger ad verification");
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || data.message || "Failed to trigger ad verification");
   }
 
   // If already completed synchronously
@@ -49,18 +49,16 @@ export async function requestProductAdVerification(
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 2500));
 
-      try {
-        const pollRes = await fetch(
-          `/api/products/${encodeURIComponent(productId)}/queue-verify?runId=${encodeURIComponent(data.runId)}`
-        );
-        if (pollRes.ok) {
-          const pollData: VerifyProductResult = await pollRes.json().catch(() => ({}));
-          if (pollData.isCompleted) {
-            return pollData;
-          }
+      const pollRes = await fetch(
+        `/api/products/${encodeURIComponent(productId)}/queue-verify?runId=${encodeURIComponent(data.runId)}`
+      ).catch(() => undefined);
+      if (!pollRes?.ok) continue;
+      const pollData: VerifyProductResult | undefined = await pollRes.json().catch(() => undefined);
+      if (pollData?.isCompleted) {
+        if (!pollData.success) {
+          throw new Error(pollData.error || pollData.message || "Linked ad verification failed");
         }
-      } catch {
-        // Continue polling on transient network hiccups
+        return pollData;
       }
     }
   }
@@ -74,12 +72,12 @@ export async function requestProductAdVerification(
  */
 export function applyVerifiedCountsToProduct(
   product: ScrapedProduct,
-  verifyResult: { activeCount?: number; inactiveCount?: number }
+  verifyResult: VerifyProductResult
 ): ScrapedProduct {
-  const activeAdsCount = typeof verifyResult.activeCount === "number" ? verifyResult.activeCount : (product.activeAdsCount || 0);
-  const inactiveAdsCount = typeof verifyResult.inactiveCount === "number" ? verifyResult.inactiveCount : 0;
-  const verifiedTotal = activeAdsCount + inactiveAdsCount;
-  const linkedAdsCount = verifiedTotal > 0 ? verifiedTotal : (product.linkedAdsCount || 0);
+  const { activeCount: activeAdsCount, inactiveCount, totalLinkedAds: linkedAdsCount } = verifyResult;
+  if (activeAdsCount === undefined || inactiveCount === undefined || activeAdsCount + inactiveCount !== linkedAdsCount) {
+    return product;
+  }
 
   const isPageOnHold = product.brandHoldStatus === "on_hold";
   const isPageInactive = product.brandHoldStatus === "inactive";

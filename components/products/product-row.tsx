@@ -119,19 +119,14 @@ export const ProductRow = memo(function ProductRow({
       });
 
       if (result.isCompleted) {
-        const activeText = `${result.activeCount ?? 0} active`;
-        const inactiveText = `${result.inactiveCount ?? 0} inactive`;
         showToast({
           type: "success",
           title: "Linked Ads Verified",
-          message: `Verified ${result.checkedCount ?? 0} ads (${activeText}, ${inactiveText}).`,
+          message: result.message,
         });
 
         if (onProductUpdate) {
-          const updated = applyVerifiedCountsToProduct(product, {
-            activeCount: result.activeCount,
-            inactiveCount: result.inactiveCount,
-          });
+          const updated = applyVerifiedCountsToProduct(product, result);
           onProductUpdate(updated);
         }
       } else {
