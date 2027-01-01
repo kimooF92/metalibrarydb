@@ -502,6 +502,9 @@ export async function handleBatchIngest(req: Request | NextRequest) {
       now: nowTimestamp,
     });
 
+    const { processScriptScan } = await import("@/lib/script-pilot");
+    await processScriptScan(pageRecord.workspaceId, creativeScanId, isAuthoritativeComplete);
+
     // 9. Invalidate Workspace, Brand & Product Caches
     if (pageRecord.workspaceId) {
       const wsId = pageRecord.workspaceId;

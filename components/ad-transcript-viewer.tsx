@@ -61,6 +61,7 @@ export interface AdTranscriptViewerProps {
   currentTime?: number;
   className?: string;
   onTranscribeComplete?: (data: TranscriptData) => void;
+  transcript?: TranscriptData;
 }
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -114,8 +115,10 @@ export function AdTranscriptViewer({
   currentTime,
   className,
   onTranscribeComplete,
+  transcript,
 }: AdTranscriptViewerProps) {
-  const [data, setData] = useState<TranscriptData | null>(null);
+  const [fetchedData, setData] = useState<TranscriptData | null>(null);
+  const data = transcript ?? fetchedData;
   const [isLoading, setIsLoading] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [copiedFull, setCopiedFull] = useState(false);
@@ -149,8 +152,8 @@ export function AdTranscriptViewer({
   }, [adId, onTranscribeComplete]);
 
   useEffect(() => {
-    checkStatus();
-  }, [checkStatus]);
+    if (!transcript) checkStatus();
+  }, [checkStatus, transcript]);
 
   // Elapsed timer during active processing
   useEffect(() => {

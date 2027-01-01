@@ -334,6 +334,12 @@ export async function reconcileArchivedAds(
           deleteByPrefix(`cache:brand:${wsId}:${targetPageId}:`).catch(() => { });
         }
         deleteByPrefix(`cache:brand:${wsId}:${trackedPageId}:`).catch(() => { });
+        if (database === db) {
+          const { refreshScriptMetrics } = await import("@/lib/script-metrics");
+          await refreshScriptMetrics(wsId, adIdsToArchive).catch((error) =>
+            console.error("[Script Library] Archive snapshot refresh failed", error)
+          );
+        }
       }
     }
   } catch (error) {

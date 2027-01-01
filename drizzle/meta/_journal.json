@@ -239,6 +239,13 @@
       "when": 1794930000000,
       "tag": "0033_enable_ad_transcripts_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798732800000,
+      "tag": "0034_ad_scripts",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@ import { PRIVATE_AUTH_VARY, PRIVATE_READ_CACHE_CONTROL } from "@/lib/http-cache"
 import { getActiveWorkspace } from "@/lib/workspace-server";
 import type { FreshWinnerProduct, FreshWinnersStats, FreshWinnersProductResponse } from "@/types";
 import { getCached, setCached } from "@/lib/cache-service";
+import { FRESH_WINNER_DEFAULTS } from "@/lib/fresh-winner-defaults";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -21,10 +22,10 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
 
-    const windowParam = searchParams.get("window") || "7d";
-    const windowDays = windowParam === "3d" ? 3 : windowParam === "14d" ? 14 : 7;
-    const minCreatives = Math.max(1, parseInt(searchParams.get("minCreatives") || "1", 10));
-    const minCopies = Math.max(1, parseInt(searchParams.get("minCopies") || "2", 10));
+    const windowParam = searchParams.get("window");
+    const windowDays = windowParam === "3d" ? 3 : windowParam === "14d" ? 14 : FRESH_WINNER_DEFAULTS.windowDays;
+    const minCreatives = Math.max(1, parseInt(searchParams.get("minCreatives") || String(FRESH_WINNER_DEFAULTS.minCreatives), 10));
+    const minCopies = Math.max(1, parseInt(searchParams.get("minCopies") || String(FRESH_WINNER_DEFAULTS.minCopies), 10));
     const mediaType = searchParams.get("mediaType");
     const category = searchParams.get("category");
     const search = searchParams.get("search")?.trim();

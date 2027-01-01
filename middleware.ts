@@ -24,6 +24,7 @@ const STAFF_BLOCKED_PAGES = [
   "/spy",
   "/fresh-winners",
   "/opportunities",
+  "/scripts",
   "/import",
   "/analytics",
 ];
@@ -41,6 +42,7 @@ const STAFF_BLOCKED_API_PREFIXES = [
   "/api/retry",
   "/api/discovery",
   "/api/spy",
+  "/api/scripts",
   "/api/import",
   "/api/apify",
   "/api/history",
@@ -142,8 +144,9 @@ export async function middleware(request: NextRequest) {
         const isAddPageAction = request.method === "POST" && pathname === "/api/pages";
         // 2. Staff can query linked ads for products (/api/spy/ads)
         const isProductAdsAction = pathname === "/api/spy/ads";
+        const isTranscriptRead = request.method === "GET" && /^\/api\/spy\/ads\/[^/]+\/transcription-jobs$/.test(pathname);
 
-        if (!isAddPageAction && !isProductAdsAction) {
+        if (!isAddPageAction && !isProductAdsAction && !isTranscriptRead) {
           const isBlockedApi = STAFF_BLOCKED_API_PREFIXES.some(
             (prefix) => pathname === prefix || pathname.startsWith(prefix + "/")
           );

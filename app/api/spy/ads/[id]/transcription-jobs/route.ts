@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { ads, adTranscripts, adObservations, trackedPages } from "@/db/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, desc, gte, inArray, or, sql } from "drizzle-orm";
+import { z } from "zod";
 import { validateApiSecret } from "@/lib/api-guard";
 import { getActiveWorkspace } from "@/lib/workspace-server";
 import { getCached, setCached, acquireLockDetailed, forceReleaseLock } from "@/lib/cache-service";
 import { isGenuineVideoUrl } from "@/lib/fb-cdn";
 import { isQStashConfigured } from "@/lib/qstash";
-import { enqueueAdTranscription, executeTranscriptionOnInstaBox } from "@/lib/transcription-pipeline";
+import { enqueueAdTranscription, executeTranscriptionOnInstaBox, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
+import { canAccessObservedAd } from "@/lib/ad-workspace-access";
+import { registerCompletedScript } from "@/lib/script-classification";
+import { scriptVideoIdentity } from "@/lib/script-pilot-policy";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -15,7 +19,7 @@ export const maxDuration = 120;
 /**
  * GET /api/spy/ads/[id]/transcription-jobs
  * Fetches the transcript status and result for a specific ad.
- * Reads through Upstash Redis L2 cache first (0 DB egress), falling back to PostgreSQL.
+ * Verifies workspace access before reading the shared transcript cache.
  */
 export async function GET(
   req: NextRequest,
@@ -25,21 +29,24 @@ export async function GET(
   if (authError) return authError;
 
   const { id: adId } = await params;
-  if (!adId) {
-    return NextResponse.json({ error: "Missing ad id" }, { status: 400 });
+  if (!z.uuid().safeParse(adId).success) {
+    return NextResponse.json({ error: "Invalid ad id" }, { status: 400 });
   }
 
   const activeWorkspace = await getActiveWorkspace(req);
+  if (!(await canAccessObservedAd(adId, activeWorkspace.id))) {
+    return NextResponse.json({ error: "Ad not found in this workspace" }, { status: 404 });
+  }
   const cacheKey = `cache:transcript:${adId}`;
 
-  // 1. Check L2 Redis cache first (0 Supabase DB egress)
+  // Read cached transcript data only after the projected authorization query.
   const cached = await getCached<any>(cacheKey);
   if (cached) {
     return NextResponse.json({
       status: cached.status || "completed",
       source: "cache",
       transcript: cached,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   }
 
   // 2. Query DB with strict lean projection (never SELECT *)
@@ -63,6 +70,7 @@ export async function GET(
     })
     .from(adTranscripts)
     .where(eq(adTranscripts.adId, adId))
+    .orderBy(desc(adTranscripts.updatedAt), desc(adTranscripts.id))
     .limit(1);
 
   if (!record) {
@@ -78,7 +86,7 @@ export async function GET(
     status: record.status,
     source: "db",
     transcript: record,
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 /**
@@ -94,8 +102,8 @@ export async function POST(
   if (authError) return authError;
 
   const { id: adId } = await params;
-  if (!adId) {
-    return NextResponse.json({ error: "Missing ad id" }, { status: 400 });
+  if (!z.uuid().safeParse(adId).success) {
+    return NextResponse.json({ error: "Invalid ad id" }, { status: 400 });
   }
 
   const activeWorkspace = await getActiveWorkspace(req);
@@ -133,34 +141,36 @@ export async function POST(
     return NextResponse.json({ error: "Video URL not found on ad record" }, { status: 400 });
   }
 
-  const mediaHash = adRecord.mediaHash || `hash_${adId.slice(0, 8)}`;
-  const modelVersion = "faster-whisper-turbo-int8-v1";
+  const mediaHash = scriptVideoIdentity(adId, videoUrl, adRecord.mediaHash);
+  const legacyHash = adRecord.mediaHash || `hash_${adId.slice(0, 8)}`;
+  const modelVersion = TRANSCRIPTION_MODEL_VERSION;
   const lockKey = `lock:transcribe:${adId}`;
+  const activeWindow = sql`now() - interval '15 minutes'`;
 
   // 2. Check if already completed in DB or Redis
-  const cached = await getCached<any>(`cache:transcript:${adId}`);
-  if (cached && (cached.status === "completed" || cached.status === "no_speech")) {
-    return NextResponse.json({
-      status: cached.status,
-      source: "cache",
-      jobId: cached.id,
-      transcript: cached,
-    });
-  }
-
   const [existing] = await db
     .select({ id: adTranscripts.id, status: adTranscripts.status })
     .from(adTranscripts)
     .where(
       and(
         eq(adTranscripts.adId, adId),
-        eq(adTranscripts.mediaHash, mediaHash),
+        inArray(adTranscripts.mediaHash, [mediaHash, legacyHash]),
+        or(inArray(adTranscripts.status, ["completed", "no_speech"]),
+          and(inArray(adTranscripts.status, ["pending", "processing"]), gte(adTranscripts.updatedAt, activeWindow))),
         eq(adTranscripts.modelVersion, modelVersion)
       )
     )
+    .orderBy(desc(sql`${adTranscripts.mediaHash} = ${mediaHash}`), desc(adTranscripts.updatedAt))
     .limit(1);
 
-  if (existing && (existing.status === "completed" || existing.status === "processing")) {
+  if (existing) {
+    if (existing.status === "completed") await registerCompletedScript(activeWorkspace.id, adId, existing.id);
+    if (existing.status === "completed" || existing.status === "no_speech") {
+      const cached = await getCached<{ id: string; status: string }>(`cache:transcript:${adId}`);
+      if (cached?.id === existing.id && cached.status === existing.status) {
+        return NextResponse.json({ jobId: existing.id, status: existing.status, source: "cache", transcript: cached });
+      }
+    }
     return NextResponse.json({ jobId: existing.id, status: existing.status }, { status: 200 });
   }
 
@@ -168,7 +178,7 @@ export async function POST(
   const lockResult = await acquireLockDetailed(lockKey, 60);
   if (!lockResult.acquired) {
     return NextResponse.json(
-      { jobId: existing?.id, status: "processing", message: "Transcription is already in progress" },
+      { status: "processing", message: "Transcription is already in progress" },
       { status: 202 }
     );
   }
@@ -181,6 +191,7 @@ export async function POST(
       mediaHash,
       modelVersion,
       status: "processing",
+      attemptCount: 1,
     })
     .onConflictDoUpdate({
       target: [adTranscripts.adId, adTranscripts.mediaHash, adTranscripts.modelVersion],
@@ -188,12 +199,20 @@ export async function POST(
         status: "processing",
         errorCode: null,
         errorMessage: null,
+        attemptCount: sql`${adTranscripts.attemptCount} + 1`,
         updatedAt: new Date(),
       },
+      setWhere: or(eq(adTranscripts.status, "failed"), and(
+        inArray(adTranscripts.status, ["pending", "processing"]), sql`${adTranscripts.updatedAt} < ${activeWindow}`,
+      )),
     })
-    .returning({ id: adTranscripts.id });
+    .returning({ id: adTranscripts.id, attemptCount: adTranscripts.attemptCount });
 
-  const jobId = job?.id || existing?.id || adId;
+  if (!job) {
+    await forceReleaseLock(lockKey).catch(() => {});
+    return NextResponse.json({ status: "processing", message: "Transcription is already in progress" }, { status: 202 });
+  }
+  const jobId = job.id;
 
   // 5. If QStash is configured, dispatch the job to the Upstash QStash queue
   if (isQStashConfigured()) {
@@ -201,6 +220,9 @@ export async function POST(
       adId,
       mediaUrl: videoUrl,
       mediaHash,
+      workspaceId: activeWorkspace.id,
+      transcriptId: jobId,
+      attempt: job.attemptCount,
     });
 
     if (enqueueRes.success) {
@@ -253,6 +275,9 @@ export async function POST(
         });
 
       const responsePayload = updatedRecord || d;
+      if (updatedRecord?.status === "completed") {
+        await registerCompletedScript(activeWorkspace.id, adId, updatedRecord.id);
+      }
       await setCached(`cache:transcript:${adId}`, responsePayload, 7 * 86400).catch(() => { });
       await forceReleaseLock(lockKey).catch(() => { });
 

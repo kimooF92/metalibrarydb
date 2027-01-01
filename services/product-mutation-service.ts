@@ -183,6 +183,11 @@ export async function updateProduct(
     ]);
   }
 
+  if (role === "admin" && isFavorite === true && updatedProduct?.isFavorite) {
+    const { runScriptPilot } = await import("@/lib/script-pilot");
+    await runScriptPilot(workspaceId, { productId: id });
+  }
+
   return {
     product: updatedProduct,
     supplierUrls: updateData.supplierUrls,

@@ -633,7 +633,58 @@ export const adTranscripts = pgTable(
     index("idx_ad_transcripts_ad_id").on(table.adId),
     index("idx_ad_transcripts_status").on(table.status),
     index("idx_ad_transcripts_language").on(table.language),
+    index("idx_ad_transcripts_completed_revision").on(table.updatedAt.desc(), table.id.desc()).where(sql`${table.status} = 'completed'`),
+    index("idx_ad_transcripts_media_model").on(table.mediaHash, table.modelVersion),
   ]
 );
 
 
+export const adScripts = pgTable("ad_scripts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  adId: uuid("ad_id").notNull().references(() => ads.id, { onDelete: "cascade" }),
+  transcriptId: uuid("transcript_id").notNull().references(() => adTranscripts.id, { onDelete: "cascade" }),
+  transcriptRevision: numeric("transcript_revision").notNull(),
+  classificationStatus: text("classification_status").notNull().default("pending"),
+  classificationAttempt: uuid("classification_attempt"),
+  classificationStartedAt: timestamp("classification_started_at", { withTimezone: true }),
+  language: text("language"),
+  hook: text("hook"),
+  summary: text("summary"),
+  hookType: text("hook_type"),
+  format: text("format"),
+  angle: text("angle"),
+  breakdown: jsonb("breakdown").$type<import("@/lib/script-taxonomy").ScriptBreakdown>(),
+  saved: boolean("saved").default(false).notNull(),
+  tags: text("tags").array().default(sql`'{}'::text[]`).notNull(),
+  notes: text("notes").default("").notNull(),
+  winnerScore: integer("winner_score").notNull(),
+  winnerTier: text("winner_tier").notNull(),
+  copies: integer("copies").notNull(),
+  isBreakout: boolean("is_breakout").notNull(),
+  daysRunning: integer("days_running").notNull(),
+  metricsAt: timestamp("metrics_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("idx_ad_scripts_workspace_ad").on(table.workspaceId, table.adId),
+  index("idx_ad_scripts_workspace_score").on(table.workspaceId, table.winnerScore.desc(), table.id.desc()),
+  index("idx_ad_scripts_workspace_tier").on(table.workspaceId, table.winnerTier, table.winnerScore.desc(), table.id.desc()),
+  index("idx_ad_scripts_saved").on(table.workspaceId, table.winnerScore.desc(), table.id.desc()).where(sql`${table.saved}`),
+  index("idx_ad_scripts_transcript").on(table.transcriptId),
+  index("idx_ad_scripts_recovery").on(table.workspaceId, table.transcriptRevision.desc()).where(sql`${table.classificationStatus} <> 'completed'`),
+  index("idx_ad_scripts_hook_search").using("gin", sql`${table.hook} extensions.gin_trgm_ops`),
+  index("idx_ad_scripts_summary_search").using("gin", sql`${table.summary} extensions.gin_trgm_ops`),
+]);
+
+export const scriptTranscriptionAdmissions = pgTable("script_transcription_admissions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  transcriptId: uuid("transcript_id").references(() => adTranscripts.id, { onDelete: "set null" }),
+  mediaKey: text("media_key").notNull(),
+  waitingAdIds: uuid("waiting_ad_ids").array().default(sql`'{}'::uuid[]`).notNull(),
+  status: text("status").notNull().default("queued"),
+  admittedAt: timestamp("admitted_at", { withTimezone: true }).defaultNow().notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+}, (table) => [
+  index("idx_script_admissions_workspace_date").on(table.workspaceId, table.admittedAt),
+  uniqueIndex("idx_script_admissions_one_active").on(sql`(true)`).where(sql`${table.status} in ('queued', 'running')`),
+]);

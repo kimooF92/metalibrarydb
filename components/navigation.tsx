@@ -17,6 +17,7 @@ import {
   LogOut,
   Sparkles,
   Flame,
+  FileText,
 } from "lucide-react";
 import { ThemeToggle } from "./theme-toggle";
 import { ProfileMenu } from "./profile-menu";
@@ -88,6 +89,7 @@ export function Navigation() {
           accentColor: "text-indigo-500 dark:text-indigo-400",
         },
         { href: "/spy", label: "Ad Feed", icon: Eye },
+        { href: "/scripts", label: "Script Library", icon: FileText },
         {
           href: "/suppliers",
           label: "Suppliers",

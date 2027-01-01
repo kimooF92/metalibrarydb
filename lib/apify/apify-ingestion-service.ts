@@ -919,6 +919,9 @@ export async function ingestApifyDatasetItems(
     await waitForB2UploadsDrain(12000).catch(() => { });
   }
 
+  const { processScriptScan } = await import("@/lib/script-pilot");
+  await processScriptScan(pageRecord?.workspaceId, creativeScanId, isFullScan);
+
   // Always invalidate workspace & brand caches after scan ingestion (even when archivedCount === 0)
   if (pageRecord?.workspaceId) {
     const wsId = pageRecord.workspaceId;

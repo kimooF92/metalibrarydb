@@ -72,9 +72,15 @@ export interface EnqueueTranscriptionPayload {
   adId: string;
   mediaUrl: string;
   mediaHash: string;
+  workspaceId?: string;
+  transcriptId?: string;
+  admissionId?: string;
+  attempt?: number;
   language?: string | null;
   model?: "turbo" | "small";
 }
+
+export const TRANSCRIPTION_MODEL_VERSION = "faster-whisper-turbo-int8-v1";
 
 export interface EnqueueTranscriptionResult {
   success: boolean;
@@ -97,7 +103,9 @@ export async function enqueueAdTranscription(
 
   const appUrl = getAppBaseUrl();
   const destinationUrl = `${appUrl}/api/qstash/transcribe-ad`;
-  const deduplicationId = generateTranscriptionDeduplicationId(payload.adId, payload.mediaHash);
+  const deduplicationId = payload.admissionId
+    ? getDeduplicationId("transcribe_auto", payload.admissionId)
+    : generateTranscriptionDeduplicationId(payload.adId, payload.attempt ? `${payload.mediaHash}_${payload.attempt}` : payload.mediaHash);
 
   const configuredSecret = process.env.API_SECRET;
   const headers: Record<string, string> = {};
@@ -110,7 +118,7 @@ export async function enqueueAdTranscription(
       url: destinationUrl,
       body: payload,
       deduplicationId,
-      retries: 2,
+      retries: payload.admissionId ? 0 : 2,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
 
