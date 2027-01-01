@@ -70,6 +70,9 @@ export async function refreshSingleAdMedia(
   if (!archiveId) {
     return { success: false, error: "Ad lacks archive ID" };
   }
+  if (inputArchiveId && inputArchiveId !== archiveId) {
+    return { success: false, error: "The ad record does not match the requested Meta Library ID." };
+  }
 
   const adArchiveUrl = `https://www.facebook.com/ads/library/?active_status=all&ad_type=all&country=ALL&id=${archiveId}`;
 
@@ -150,6 +153,7 @@ export async function refreshSingleAdMedia(
     console.log(`[Ad Media Refresher] Opening Meta Ad Library: ${adArchiveUrl}`);
     const evaluation = await extractSingleAdFromPage(page, archiveId, {
       timeoutMs: parseInt(process.env.PAGE_TIMEOUT || "45000", 10),
+      knownVideoUrl: firstVideo,
     });
 
     if (evaluation.isRateLimited) {
@@ -210,6 +214,14 @@ export async function refreshSingleAdMedia(
       interceptedVideos: evaluation.interceptedVideos,
       isNotFound: false,
     });
+    if (isVideoAd ? !consolidated.discoveredVideoUrl : !consolidated.discoveredVideoUrl && !evaluation.cardImages.length) {
+      return {
+        success: false,
+        adId: adRecord.id,
+        adArchiveId: archiveId,
+        error: "Meta did not expose verifiable media for this ad. Saved media was kept.",
+      };
+    }
 
     // Persist any newly discovered ephemeral fbcdn assets into permanent B2 storage
     let finalThumbnailUrl = consolidated.updatedThumbnailUrl;

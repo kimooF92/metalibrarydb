@@ -3,8 +3,10 @@ import { db } from "@/db";
 import { scrapedProducts } from "@/db/schema";
 import { normalizeProductUrl } from "./url-parser";
 
+export const extensionProductLookupLimit = 100;
+
 export async function matchExtensionProducts(workspaceId:string, paths:string[]) {
-  const urls = [...new Set(paths.slice(0,100).map(path=>normalizeProductUrl("https://"+path))
+  const urls = [...new Set(paths.slice(0,extensionProductLookupLimit).map(path=>normalizeProductUrl("https://"+path))
     .filter((url):url is string=>!!url))];
   if (!urls.length) return [];
   return db.select({
@@ -15,5 +17,5 @@ export async function matchExtensionProducts(workspaceId:string, paths:string[])
     eq(scrapedProducts.workspaceId,workspaceId),
     eq(scrapedProducts.scrapeStatus,"success"),
     inArray(scrapedProducts.url,urls),
-  )).limit(100);
+  )).limit(extensionProductLookupLimit);
 }

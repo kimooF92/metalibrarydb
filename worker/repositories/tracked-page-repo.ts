@@ -8,6 +8,7 @@ import {
   discoveredPages,
 } from "../../db/schema";
 import { and, inArray, desc, sql } from "drizzle-orm";
+import { extensionCloudPage } from "../../lib/extension-cloud-policy";
 
 export async function enqueuePagesForCreativeScan(
   cooldownDays: number = 3,
@@ -17,6 +18,7 @@ export async function enqueuePagesForCreativeScan(
   const cutoff = new Date(Date.now() - cooldownDays * 24 * 60 * 60 * 1000);
 
   const allPages = await db.query.trackedPages.findMany({
+    where: sql`not ${extensionCloudPage(sql`${trackedPages.id}`)}`,
     columns: {
       id: true,
       status: true,

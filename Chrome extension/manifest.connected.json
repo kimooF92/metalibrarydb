@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meta Brand Result",
-  "version": "0.4.0",
+  "version": "0.6.6",
   "description": "Check the active Meta Ad Library advertiser in a Meta Brand Result workspace.",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4UQi3j/cOQsh5siGP38DPXfBhQDOOXkRB24WkbE3/vhRbeI+MoEm+K8zA47HnqgJfBhAjD905gurF7hjM4Vm/24wPLm15Y2MNzuJDsTT1o65PIXM3EBgzDszQMXhuZaMJUj4OsEScFR7PYEOO34OF9Bt4uDFJyLihKHhggqpP/k7kK5O+3BvZfy/sH+cm/UrRX8OTxvCjMkTwzmQnSPQeAfbSFKAEAhcxjvwN6+BVlgognFrTS6lpCYDUPAhcccznKoRwZhZW/J0UQ4RxqatJn+GfvQNIOqimbRzzR2pJFrDy/D1BbeZyHRLQeiM4Gyn8KL8Cm/nIKDZMvGwLZlaLwIDAQAB",
@@ -12,7 +12,8 @@
   ],
   "host_permissions": [
     "https://www.facebook.com/*",
-    "https://metalibrarydb.vercel.app/*"
+    "https://metalibrarydb.vercel.app/*",
+    "https://*.fbcdn.net/*"
   ],
   "action": {
     "default_title": "Open Meta Brand Result"
@@ -32,6 +33,6 @@
     }
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; object-src 'none'; connect-src https://metalibrarydb.vercel.app; img-src 'self' https://fbcdn.net https://*.fbcdn.net; style-src 'self' 'unsafe-inline'"
+    "extension_pages": "default-src 'self'; object-src 'none'; connect-src https://metalibrarydb.vercel.app https://fbcdn.net https://*.fbcdn.net; img-src 'self' https://fbcdn.net https://*.fbcdn.net; style-src 'self' 'unsafe-inline'"
   }
 }

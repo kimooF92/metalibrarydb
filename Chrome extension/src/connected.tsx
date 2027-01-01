@@ -1,28 +1,32 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowSquareOutIcon, ChartBarIcon, LockIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, BookmarkSimpleIcon, LockIcon, MagnifyingGlassIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import "./panel.css";
 import "./connected.css";
 import { Scans, type Pointers } from "./scans";
+import { SavedAds, SavedProvider, useSaved } from "./saved";
+import { appOrigin, sessionKey } from "./app-origin";
+import {advertiserFromTitle,cleanAdvertiserName} from "../../lib/extension-advertiser";
 
 type Workspace = { id: string; name: string };
-type Page = { displayName: string | null; status: string; currentResults: number | null; lastCreativeScan: string | null };
+type Page = { id?:string; displayName: string | null; status: string | null; currentResults: number | null; lastCreativeScan: string | null };
 type Reply = Pointers & { error?: string; retry?: number; items?: Workspace[]; expiresAt?: number; page?: Page | null };
 type Command = { type: "login"; password: string } | { type: "lock" | "workspaces" }
-  | { type: "status"; workspaceId: string; pageId: string; country: string };
+  | ({ type: "status" } & AdvertiserContext & {workspaceId:string})
+  | ({ type: "save-page"; displayName:string } & AdvertiserContext & {workspaceId:string});
 type Listener<T> = { addListener(fn: T): void; removeListener(fn: T): void };
-type Tab = { id?: number; url?: string; active?: boolean; windowId?: number };
+type Tab = { id?: number; url?: string; title?:string; active?: boolean; windowId?: number };
 declare const chrome: {
   runtime: { sendMessage(message: Command): Promise<Reply> };
   tabs: {
     query(filter: { active: true; currentWindow: true }): Promise<Tab[]>;
+    sendMessage(id:number,message:object,options:{frameId:number}):Promise<{displayName?:string}>;
     onActivated: Listener<() => void>;
     onUpdated: Listener<(id: number, change: { url?: string; status?: string }, tab: Tab) => void>;
   };
-  storage: { onChanged: Listener<(changes: { session?: { newValue?: unknown } }) => void> };
+  storage: { onChanged: Listener<(changes: Record<string,{ newValue?: unknown }>) => void> };
 };
 
-const host = "https://metalibrarydb.vercel.app";
 const library = "https://www.facebook.com/ads/library/";
 const errors: Record<string,string> = {
   admin_required: "An admin password is required.",
@@ -46,7 +50,8 @@ function getContext(tab?: Tab) {
 }
 
 type Context = ReturnType<typeof getContext>;
-type Status = { context: Context; page?: Page | null; error?: string; pointers?: Pointers; tabId?:number };
+type AdvertiserContext = Exclude<Context,"search"|null>;
+type Status = { context: Context; page?: Page | null; error?: string; pointers?: Pointers; tabId?:number; displayName?:string };
 
 function Advertiser({ workspaceId, onLock }: { workspaceId: string; onLock: () => void }) {
   const [status, setStatus] = useState<Status>();
@@ -64,10 +69,15 @@ function Advertiser({ workspaceId, onLock }: { workspaceId: string; onLock: () =
         if (ticket !== sequence) return;
         const context = getContext(tab);
         if (!context || context === "search") return setStatus({ context });
-        const result = await send({ type:"status", workspaceId, ...context });
+        const [result,name] = await Promise.all([
+          send({ type:"status", workspaceId, ...context }),
+          tab?.id == null ? undefined : chrome.tabs.sendMessage(tab.id,
+            {type:"mbr-advertiser-name",...context},{frameId:0}).catch(()=>undefined),
+        ]);
         if (ticket !== sequence) return;
         if (result.error === "locked") return onLock();
-        setStatus({ context, page:result.page, error:result.error, pointers:result, tabId:tab?.id });
+        setStatus({ context, page:result.page, error:result.error, pointers:result, tabId:tab?.id,
+          displayName:cleanAdvertiserName(name?.displayName) || advertiserFromTitle(tab?.title ?? "") });
       }, 250);
     }
     function updated(_id: number, change: {url?:string; status?:string}, tab: Tab) {
@@ -87,30 +97,114 @@ function Advertiser({ workspaceId, onLock }: { workspaceId: string; onLock: () =
   }, [workspaceId, retry, onLock]);
 
   if (!status) return <section role="status">Checking the active tab…</section>;
-  const { context, page, error } = status;
+  const { context } = status;
   if (!context) return <section><h1>Find an advertiser</h1>
     <p>Open an advertiser in Meta Ad Library to check whether this workspace tracks it.</p>
     <a className="primary wide" href={library} target="_blank" rel="noreferrer">Open Ad Library <ArrowSquareOutIcon/></a></section>;
   if (context === "search") return <section><h1>Choose an advertiser</h1>
     <p>Open a specific advertiser’s ads from the search results. A keyword search can include several brands.</p></section>;
+  return <AdvertiserRecord key={context.pageId+":"+context.country} context={context} status={status}
+    workspaceId={workspaceId} onLock={onLock} onCheck={()=>setRetry(n=>n+1)}/>;
+}
+
+function AdvertiserRecord({context,status,workspaceId,onLock,onCheck}:{
+  context:AdvertiserContext;status:Status;workspaceId:string;onLock:()=>void;onCheck:()=>void;
+}) {
+  const [page,setPage] = useState(status.page);
+  const [scanName,setScanName] = useState("");
+  const [nameInput,setNameInput] = useState("");
+  const [saving,setSaving] = useState(false);
+  const [saveError,setSaveError] = useState("");
+  const fallbackName = "Page "+context.pageId;
+  const detectedName = cleanAdvertiserName(scanName) || status.displayName || "";
+  const title = page?.displayName && page.displayName !== fallbackName
+    ? page.displayName : detectedName || fallbackName;
+
+  async function savePage() {
+    setSaving(true);
+    setSaveError("");
+    const result = await send({type:"save-page",workspaceId,...context,
+      displayName:cleanAdvertiserName(nameInput) || detectedName});
+    setSaving(false);
+    if (result.error === "locked") return onLock();
+    if (result.page) {
+      const saved = result.page;
+      setPage(current=>current?.status === "success" ? current : saved);
+    } else setSaveError(result.error === "brand_already_registered"
+      ? "This page URL is already registered in another workspace."
+      : result.error === "rate_limited" || result.error === "workspace_denied" ? errors[result.error]
+      : "Could not save the page. Try again.");
+  }
+
   return <><section className="record">
-    <h2>Advertiser · {context.country}</h2>
-    <h1>{page?.displayName || "Page " + context.pageId}</h1>
-    {page?.displayName && <small>Page ID {context.pageId}</small>}
-    {error || page === undefined ? <p role="alert">{errors[error || "unavailable"] || "Unable to check tracking."}</p>
+    <div className="card-head">
+      <h2>Advertiser</h2>
+      {page === null && !status.error
+        ? <button className="primary save-page" disabled={saving} onClick={()=>void savePage()}>{saving ? "Saving…" : "Save page"}</button>
+        : <button className="link" onClick={onCheck}>Check again</button>}
+    </div>
+    <h1 dir="auto">{title}</h1>
+    <small className="page-id">Advertiser ID · {context.pageId}</small>
+    {status.error || page === undefined ? <p role="alert">{errors[status.error || "unavailable"] || "Unable to check tracking."}</p>
       : page ? <>
-        <p className="Winners"><b>● In database</b></p>
+        <div className="row status-row">
+          <b className="Winners" role="status">● In database</b>
+          <a className="link" target="_blank" rel="noreferrer" href={appOrigin + "/spy/brand/" + (page.id || context.pageId)}>Open in dashboard <ArrowSquareOutIcon/></a>
+        </div>
         <details>
           <summary>Tracking details</summary>
           <div className="row"><span>Tracking status</span><b>{page.status || "Unknown"}</b></div>
           <div className="row"><span>Ad count</span><b>{page.currentResults ?? "Unknown"}</b></div>
           <div className="row"><span>Last creative scan</span><b>{page.lastCreativeScan ? new Date(page.lastCreativeScan).toLocaleString() : "Never"}</b></div>
-          <a className="primary wide" target="_blank" rel="noreferrer" href={host + "/spy/brand/" + context.pageId}>Open in dashboard <ArrowSquareOutIcon/></a>
         </details>
-      </> : <p>Not in database for this workspace.</p>}
-    <button className="link" onClick={() => setRetry(n=>n+1)}>Check again</button>
+      </> : <>
+        <p>Not in database for this workspace.</p>
+        {!detectedName && <label className="page-name-input">Page name<input value={nameInput} disabled={saving}
+          placeholder="Optional" maxLength={120} onChange={event=>setNameInput(event.target.value)}/></label>}
+      </>}
+    {saveError && <p role="alert">{saveError}</p>}
   </section>
-    {!error && page !== undefined && <Scans {...status.pointers} {...context} tabId={status.tabId} workspaceId={workspaceId} onLock={onLock}/>}
+    {!status.error && page !== undefined && <Scans {...status.pointers} {...context} tabId={status.tabId}
+      workspaceId={workspaceId} onLock={onLock} onPageName={setScanName}
+      onImported={id=>setPage(current=>({id,
+        displayName:current?.displayName === fallbackName ? detectedName : current?.displayName || detectedName,
+        status:"success",currentResults:current?.currentResults ?? null,lastCreativeScan:current?.lastCreativeScan ?? null}))}/>}
+  </>;
+}
+
+function WorkspaceViews({workspaceId,workspaceName,onLock,showSaved,setShowSaved}:{
+  workspaceId:string;workspaceName:string;onLock:()=>void;showSaved:boolean;setShowSaved:(value:boolean)=>void;
+}) {
+  const {rows,ready} = useSaved();
+  const scanScroll = useRef(0);
+  const switched = useRef(false);
+  useLayoutEffect(()=>{
+    if (!switched.current) return;
+    switched.current = false;
+    const target = showSaved ? 0 : scanScroll.current;
+    const frame = requestAnimationFrame(()=>window.scrollTo(0,target));
+    return ()=>cancelAnimationFrame(frame);
+  },[showSaved]);
+
+  function switchView(saved:boolean) {
+    if (saved === showSaved) return;
+    if (saved) scanScroll.current = window.scrollY;
+    switched.current = true;
+    setShowSaved(saved);
+  }
+
+  return <>
+    <nav className="workspace-nav" aria-label="Workspace views">
+      <button aria-pressed={!showSaved} onClick={()=>switchView(false)}>
+        <MagnifyingGlassIcon size={16} aria-hidden="true"/>Ad research
+      </button>
+      <button aria-pressed={showSaved} onClick={()=>switchView(true)}>
+        <BookmarkSimpleIcon size={16} weight={showSaved ? "fill" : "regular"} aria-hidden="true"/>Saved ads
+        {ready && rows.length > 0 && <span className="saved-nav-count" aria-hidden="true">{rows.length}</span>}
+      </button>
+    </nav>
+    <div hidden={showSaved}><Advertiser workspaceId={workspaceId} onLock={onLock}/></div>
+    {showSaved && <SavedAds workspaceId={workspaceId} workspaceName={workspaceName} onLock={onLock}/>}
   </>;
 }
 
@@ -120,6 +214,7 @@ function Connected() {
   const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
+  const [showSaved, setShowSaved] = useState(false);
   const sequence = useRef(0);
   const reset = useRef(() => {
     sequence.current++;
@@ -127,6 +222,7 @@ function Connected() {
     setWorkspace("");
     setBusy(false);
     setShow(false);
+    setShowSaved(false);
   }).current;
   function signOut() {
     reset();
@@ -146,8 +242,8 @@ function Connected() {
     setShow(false);
   }
   useEffect(() => {
-    function changed(changes: {session?: {newValue?:unknown}}) {
-      if (changes.session && !changes.session.newValue) reset();
+    function changed(changes: Record<string,{newValue?:unknown}>) {
+      if (changes[sessionKey] && !changes[sessionKey].newValue) reset();
     }
     chrome.storage.onChanged.addListener(changed);
     void load();
@@ -159,24 +255,36 @@ function Connected() {
     return () => clearTimeout(timer);
   }, [session,reset]);
   const error = session?.error;
+  const themeAction = dark ? "Switch to light theme" : "Switch to dark theme";
+  const expires = session?.expiresAt ? new Date(session.expiresAt) : undefined;
   return <div className={dark ? "app connected dark" : "app connected"}>
     <header><div className="mast">
-      <div className="logo"><ChartBarIcon size={22} weight="fill"/></div>
-      <div><b>Meta Brand Result</b><small>Ad Library Scout</small></div>
-      <button className="link" aria-label={dark ? "Light theme" : "Dark theme"} onClick={() => {
-        localStorage.setItem("theme", dark ? "light" : "dark"); setDark(!dark);
-      }}>{dark ? <SunIcon/> : <MoonIcon/>}</button>
+      {session?.items ? <span className="Winners admin-pill">● Admin</span> : <small className="scout-label">Ad Library Scout</small>}
+      <div className="mast-actions">
+        {session?.items && <button className="link" onClick={signOut}><LockIcon/> Lock</button>}
+        <button className="link theme-toggle" title={themeAction} aria-label={themeAction} onClick={() => {
+          localStorage.setItem("theme", dark ? "light" : "dark"); setDark(!dark);
+        }}>{dark ? <SunIcon/> : <MoonIcon/>}</button>
+      </div>
     </div></header>
     <main>
       {!session ? <section>Checking session…</section> : session.items ? <>
-        <section className="row identity"><b className="Winners">● Admin</b>
-          <button className="link" onClick={signOut}><LockIcon/> Lock</button></section>
-        <label>Workspace<select value={workspace} onChange={event => {
+        <label className="workspace-row">Workspace<select value={workspace} onChange={event => {
           setWorkspace(event.target.value); localStorage.setItem("workspace",event.target.value);
         }}>{session.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        {workspace ? <Advertiser key={workspace} workspaceId={workspace} onLock={reset}/> : <section>No workspaces found.</section>}
-        <button disabled={busy} onClick={() => void load()}>Refresh workspaces</button>
-        <footer>Session expires {new Date(session.expiresAt!).toLocaleString()}</footer>
+        {workspace ? <SavedProvider key={workspace} workspaceId={workspace}>
+          <WorkspaceViews workspaceId={workspace} workspaceName={session.items.find(item=>item.id===workspace)?.name || "this workspace"}
+            onLock={reset} showSaved={showSaved} setShowSaved={setShowSaved}/>
+        </SavedProvider> : <section>No workspaces found.</section>}
+        <footer className="row session-footer">
+          {expires && <span className="session-expiry">
+            Workspace access expires
+            <time dateTime={expires.toISOString()}>{expires.toLocaleString(undefined, {
+              dateStyle:"medium", timeStyle:"short",
+            })}</time>
+          </span>}
+          <button className="link" disabled={busy} onClick={() => void load()}>Refresh workspaces</button>
+        </footer>
       </> : error === "unavailable" || error === "workspace_denied" ? <section>
         <h1>Connection interrupted</h1>
         <p role="alert">{errors[error]}</p>

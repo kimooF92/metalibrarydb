@@ -2,13 +2,13 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { appSettings, trackedPages, workspaces } from "@/db/schema";
 import { checkExtension, reply } from "@/lib/extension-access";
-import { scanPointers } from "@/lib/extension-scans";
+import { saveExtensionPageWithCachedScan, scanPointers } from "@/lib/extension-scans";
 import {
   checkLoginRateLimit, createSessionToken, recordFailedLogin,
   resetLoginRateLimit, timingSafeEqual,
 } from "@/lib/auth";
 import { verifyPassword } from "@/lib/crypto-password";
-import { checkRateLimit, getClientIp, loginRateLimiter, resetRateLimit } from "@/lib/ratelimit";
+import { checkRateLimit, getClientIp, loginRateLimiter, resetRateLimit, scanRateLimiter } from "@/lib/ratelimit";
 
 export async function OPTIONS(request: Request) {
   return (await checkExtension(request)) ?? reply({ error: "invalid_preflight" }, 403);
@@ -19,6 +19,28 @@ export async function POST(request: Request) {
     const denied = await checkExtension(request);
     if (denied) return denied;
     const ip = getClientIp(request);
+    if (new URL(request.url).pathname === "/api/extension/save-page") {
+      const rate = await checkRateLimit(scanRateLimiter,"extension-save-page:"+ip);
+      if (!rate.success) return reply({error:"rate_limited"},429,rate.retryAfterSeconds);
+      if (!request.headers.get("content-type")?.startsWith("application/json"))
+        return reply({error:"expected_json"},415);
+      const body = await request.json().catch(()=>null);
+      const {workspaceId,pageId,country,displayName} = body ?? {};
+      if (typeof workspaceId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workspaceId) ||
+          typeof pageId !== "string" || !/^\d{1,24}$/.test(pageId) ||
+          typeof country !== "string" || !/^(ALL|[A-Z]{2})$/.test(country) ||
+          typeof displayName !== "string" || displayName.length > 240)
+        return reply({error:"invalid_context"},400);
+      try {
+        const saved = await saveExtensionPageWithCachedScan({workspaceId,pageId,country},displayName);
+        return reply(saved,saved.created ? 201 : 200);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "";
+        if (code === "brand_already_registered" || code === "brand_scan_in_progress") return reply({error:code},409);
+        if (code === "workspace_unavailable") return reply({error:code},403);
+        return reply({error:"save_unavailable"},503);
+      }
+    }
     const rate = await checkRateLimit(loginRateLimiter, ip);
     const local = checkLoginRateLimit(ip);
     if (!rate.success || !local.allowed)

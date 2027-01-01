@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { workspaces } from "@/db/schema";
 import { checkExtension, reply } from "@/lib/extension-access";
 import { startScan, inspectScan } from "@/lib/extension-scans";
-import { checkRateLimit, getClientIp, scanRateLimiter } from "@/lib/ratelimit";
+import { checkRateLimit, extensionExportRateLimiter, getClientIp, scanRateLimiter } from "@/lib/ratelimit";
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 export const maxDuration = 60;
@@ -17,6 +17,17 @@ async function handle(request:Request) {
     if (id) {
       const workspace = searchParams.get("workspaceId") || "";
       if (!uuid.test(id) || !uuid.test(workspace)) return reply({error:"invalid_context"},400);
+      if (action === "export") {
+        if (!extensionExportRateLimiter) return reply({error:"cloud_unavailable"},503);
+        const rate = await checkRateLimit(extensionExportRateLimiter,"extension-export:"+getClientIp(request));
+        if (!rate.success) return reply({error:"rate_limited"},429,rate.retryAfterSeconds);
+      }
+      if (action === "enroll") {
+        if (request.headers.get("idempotency-key") !== id) return reply({error:"invalid_request"},400);
+        if (!scanRateLimiter) return reply({error:"cloud_unavailable"},503);
+        const rate = await checkRateLimit(scanRateLimiter,"extension-enroll:"+getClientIp(request));
+        if (!rate.success) return reply({error:"rate_limited"},429,rate.retryAfterSeconds);
+      }
       return await inspectScan(id,workspace,action || "status",searchParams);
     }
     const requestId = request.headers.get("idempotency-key") || "";
@@ -35,7 +46,12 @@ async function handle(request:Request) {
     const [workspace] = await db.select({id:workspaces.id}).from(workspaces).where(eq(workspaces.id,workspaceId)).limit(1);
     if (!workspace) return reply({error:"workspace_unavailable"},403);
     return await startScan({workspaceId,pageId,country},forceRefresh,requestId);
-  } catch { return reply({error:"cloud_unavailable"},503); }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (["brand_already_registered","brand_scan_in_progress"].includes(reason)) return reply({error:reason},409);
+    if (reason === "expired") return reply({error:"expired"},410);
+    return reply({error:"cloud_unavailable"},503);
+  }
 }
 
 export { handle as POST, handle as GET, handle as OPTIONS };

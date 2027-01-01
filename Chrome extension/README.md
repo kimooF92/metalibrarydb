@@ -12,7 +12,7 @@ Unlock with the admin password, choose a workspace and open a Meta Ad Library ad
 
 Deploy the [scan routes](../app/api/extension/scan/%5B%5B...parts%5D%5D/route.ts), [cloud adapter](../lib/extension-scans.ts) and [webhook](../app/api/webhooks/extension-scan/route.ts) with the above files. The server needs Upstash Redis REST URL and token, and one or more Apify API tokens. Configure `APIFY_API_TOKENS` in Vercel as a comma-separated token list, or use the supported numbered token variables. On an explicit Apify auth, billing, permission or rate-limit rejection, scan launch tries the next configured token, up to eight per request and within a 40-second total launch deadline. The token that launches a run is pinned for its polling, webhook and dataset reads. Keep the token list and order stable until active runs finish. Network errors are not retried as another launch because the first run may already have started. The webhook targets the production hostname, so use mocked tests locally. Do not use a staging actor against production callbacks.
 
-**Start Apify scan** and **Force fresh Apify scan** can spend credits. **Load cached scan** reads the last completed snapshot. The first release requests up to 100 active ads for the selected country, displays 25-record pages as one list, and caches results for 24 hours. Cancelling affects the workspace run. Closing the panel leaves the job running. Reopening the same advertiser resumes a pending scan. Neither tracked nor untracked scans write dashboard tracking history or initiate product extraction.
+**Start Apify scan** and **Force fresh Apify scan** can spend credits. **Load cached scan** reads the last completed snapshot. A new scan requests up to 400 active ads for the selected country, displays 25-record pages as one list, and caches results for 24 hours. Cancelling affects the workspace run. Closing the panel leaves the job running. Reopening the same advertiser resumes a pending scan. Neither tracked nor untracked scans write dashboard tracking history or initiate product extraction.
 
 ### Phase 4 manual test
 
@@ -28,11 +28,27 @@ Run these from the repository root. The tests use mock data and do not require a
 
 ```powershell
 node "Chrome extension/build.mjs" --connected
-node --require tsx/cjs "Chrome extension/tests/api.cjs"
-node --require tsx/cjs "Chrome extension/tests/auth-integration.cjs"
-node --require tsx/cjs "Chrome extension/tests/scans.cjs"
+node --import tsx --test "Chrome extension/tests/api.cjs" "Chrome extension/tests/auth-integration.cjs" "Chrome extension/tests/scans.cjs" "Chrome extension/tests/enrollment.cjs" "Chrome extension/tests/cloud-routing.cjs" "Chrome extension/tests/exports.cjs"
 node "Chrome extension/tests/connected.mjs"
 ```
+
+## Phase 7 pilot
+
+Use a clean Chromium profile and a staging deployment with its own database, Redis credentials and budgeted Apify token. Set `EXTENSION_PILOT_ORIGIN` on the staging server to its exact HTTPS origin. The Apify callback must be reachable at that origin. A Vercel preview without this setting cannot start extension scans. See [Vercel environment settings](https://vercel.com/docs/deployments/environments).
+
+Build the unpacked pilot against that same origin:
+
+```powershell
+$env:EXTENSION_PILOT_ORIGIN = "https://your-staging-host.example"
+node "Chrome extension/build.mjs" --connected --package
+Remove-Item Env:EXTENSION_PILOT_ORIGIN
+```
+
+The staging package is written to `.release/` and can be unpacked directly. It uses the same extension ID as the standard build, so load it in a separate browser profile. New runs are capped at 400 ads and 120 actor seconds. Cloud snapshots expire after 24 hours. A ZIP can contain up to 100 MB of media.
+
+Start with an existing snapshot. Confirm enrollment reuses it, switch workspaces to verify isolation, and compare the saved ads, downloads and Excel rows to the snapshot. Then run the [budgeted hosted gates](plan.md#release-gates) and record the version, browser version, tracking state, actor count, payload sizes and sanitized results. Keep the package within the pilot group until those gates pass.
+
+To pause new extension scans, set `EXTENSION_SCANS_PAUSED=true` on the affected deployment and redeploy. This blocks new manual and scheduled extension starts while active scans can finish and cached snapshots remain readable. Keep the callback URL available until outstanding runs settle. Verify ordinary dashboard scans still work, then clear the flag and redeploy only after the failed gate passes. [Vercel environment variable changes](https://vercel.com/docs/environment-variables/managing-environment-variables)
 
 ## Offline preview
 

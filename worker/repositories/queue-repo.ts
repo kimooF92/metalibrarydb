@@ -7,6 +7,7 @@ import {
   creativeScans,
 } from "../../db/schema";
 import { eq, sql, inArray } from "drizzle-orm";
+import { extensionCloudPage } from "../../lib/extension-cloud-policy";
 
 function isUuid(id?: string | null): boolean {
   return typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
@@ -46,7 +47,7 @@ export async function enqueueAllPagesForRefresh(cooldownHours: number = 12) {
   const pagesToRefresh = cooldownHours > 0
     ? await db.query.trackedPages.findMany({
       where: (pages, { or, and, isNull, lt, gt, lte, ne, eq }) =>
-        or(
+        and(sql`not ${extensionCloudPage(sql`${pages.id}`)}`,or(
           // Active or on_hold pages: standard cooldown (default 12h) or explicitly pending
           and(
             or(isNull(pages.holdStatus), ne(pages.holdStatus, "inactive")),
@@ -81,10 +82,11 @@ export async function enqueueAllPagesForRefresh(cooldownHours: number = 12) {
               )
             )
           )
-        ),
+        )),
       columns: { id: true, holdStatus: true },
     })
     : await db.query.trackedPages.findMany({
+      where: sql`not ${extensionCloudPage(sql`${trackedPages.id}`)}`,
       columns: { id: true, holdStatus: true },
     });
 
@@ -222,6 +224,7 @@ export async function claimNextPendingJob() {
     WHERE id = (
       SELECT id FROM queue
       WHERE status = 'pending'
+      AND NOT ${extensionCloudPage(sql`queue.tracked_page_id`)}
       ${jobTypeFilter}
       ORDER BY priority DESC, created_at ASC
       FOR UPDATE SKIP LOCKED

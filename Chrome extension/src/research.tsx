@@ -1,15 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { FilmStripIcon, ImageSquareIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, BookmarkSimpleIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { MatchedProducts } from "./products";
-
-export type Ad = {
-  adArchiveId:string; captionPrefix:string; pageName:string|null; daysRunning:number|null;
-  copiesCount:number|null; mediaType:string; startDate?:string|null; destinationKind?:string;
-  landingPath?:string|null; landingDomain?:string|null; assets?:{kind:string;index:number}[];
-  thumbnailUrl?:string|null;
-};
+import {classify,landingPageUrl,type Ad} from "./ad-data";
+import {BulkExport} from "./bulk-export";
+import {useSaved} from "./saved";
+import {CreativeCard} from "./creative-card";
+import {folderKey,safeFolder} from "./export-files";
+export type {Ad} from "./ad-data";
 type Scope = {workspaceId:string; scanId:string; pageId:string; country:string; tabId?:number};
-type Props = {ads:Ad[]; capturedAt:string; coverage:string; scope:Scope; onLock:()=>void};
+type Props = {ads:Ad[]; capturedAt:string; coverage:string; captureLimit:number; scope:Scope; onLock:()=>void};
 type Port = {
   postMessage(value:object):void; disconnect():void;
   onMessage:{addListener(fn:(value:{type:string;adId:string;asset:number;requestId:number})=>void):void};
@@ -25,12 +24,6 @@ const formats = ["video","image","carousel","unknown"];
 const destinations = {website:"Website",messenger:"Messenger",other:"Other",unknown:"Unknown"};
 const resultTabs = ["Summary","Ads","Download","Settings"] as const;
 const capitalize = (text:string) => text.charAt(0).toUpperCase()+text.slice(1);
-
-function classify(ad:Ad) {
-  if ((ad.daysRunning ?? 0) >= 25 || (ad.copiesCount ?? 0) >= 2) return "Winners";
-  if (ad.daysRunning == null) return "Unknown";
-  return ad.daysRunning >= 10 ? "Scaling" : "Testing";
-}
 
 function statusText(ad:Ad) {
   const status = classify(ad);
@@ -58,8 +51,9 @@ async function download(scope:Scope, ad:Ad, asset:number, onLock:()=>void) {
   } catch { return {error:"unavailable"}; }
 }
 
-function useBadges({ads,scope,onLock}:Props, enabled:boolean) {
+function useBadges({ads,scope,onLock,capturedAt}:Props, enabled:boolean) {
   const {tabId,pageId,country,workspaceId,scanId} = scope;
+  const saved = useSaved();
   useEffect(()=>{
     if (!enabled || tabId == null) return;
     let port:Port;
@@ -70,7 +64,17 @@ function useBadges({ads,scope,onLock}:Props, enabled:boolean) {
     port.onDisconnect.addListener(()=>{void chrome.runtime.lastError; connected = false;});
     port.onMessage.addListener(async message=>{
       const ad = ads.find(item=>item.adArchiveId === message.adId);
-      if (!connected || message.type !== "download" || !ad) return;
+      if (!connected || !ad) return;
+      if (message.type === "save" && saved.ready) {
+        try {
+          if (saved.rows.some(row=>row.ad.adArchiveId === ad.adArchiveId)) await saved.remove(ad.adArchiveId);
+          else await saved.save({ad,scanId,capturedAt,pageId});
+        } catch {
+          if (connected) port.postMessage({type:"download-result",requestId:message.requestId,error:"unavailable"});
+        }
+        return;
+      }
+      if (message.type !== "download") return;
       const result = await download({workspaceId,scanId,pageId,country},ad,message.asset,onLock);
       if (connected) port.postMessage({type:"download-result",requestId:message.requestId,error:result.error});
     });
@@ -80,57 +84,53 @@ function useBadges({ads,scope,onLock}:Props, enabled:boolean) {
       destination:ad.destinationKind === "website" ? "Website" : ad.destinationKind === "messenger" ? "Messenger" : "",
       format:ad.mediaType === "unknown" ? "" : capitalize(ad.mediaType),
       assets:(ad.assets ?? []).map(asset=>asset.kind),
+      bookmark:saved.ready ? saved.rows.some(row=>row.ad.adArchiveId === ad.adArchiveId) : null,
     }))});
     return ()=>{connected=false;port.disconnect();};
-  },[enabled,tabId,pageId,country,workspaceId,scanId,ads,onLock]);
+  },[enabled,tabId,pageId,country,workspaceId,scanId,ads,onLock,capturedAt,saved]);
 }
 
-export function CreativeThumbnail({src, format}:{src?:string|null;format:string}) {
-  const [failed,setFailed] = useState<string>();
-  return <div className="creative-thumb" aria-hidden="true">
-    {src && failed !== src
-      ? <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(src)}/>
-      : format === "video" ? <FilmStripIcon size={23}/> : <ImageSquareIcon size={23}/>}
-  </div>;
-}
-
-function AdRow({ad,scope,onLock}:{ad:Ad;scope:Scope;onLock:()=>void}) {
+function AdRow({ad,scope,onLock,capturedAt}:{ad:Ad;scope:Scope;onLock:()=>void;capturedAt:string}) {
   const [asset,setAsset] = useState(0);
   const [state,setState] = useState("");
   const [busy,setBusy] = useState(false);
-  return <article className="creative-row">
-    <CreativeThumbnail src={ad.thumbnailUrl} format={ad.mediaType}/>
-    <div className="copy">
-      <b className="research-caption" dir="auto">{ad.captionPrefix || "No ad text"}</b>
-      <div className="creative-tags">
-        <span className={classify(ad)}>{statusText(ad)}</span>
-        {ad.mediaType !== "unknown" && <span>{capitalize(ad.mediaType)}</span>}
-        {ad.destinationKind === "website" && <span>Website</span>}
-        {ad.destinationKind === "messenger" && <span>Messenger</span>}
-        {(ad.copiesCount ?? 0) > 1 && <span>{ad.copiesCount} copies</span>}
-      </div>
+  const [saving,setSaving] = useState(false);
+  const saved = useSaved();
+  const bookmarked = saved.rows.some(row=>row.ad.adArchiveId === ad.adArchiveId);
+  const files = ad.assets ?? [];
+  return <CreativeCard ad={ad}>
       <div className="research-actions">
-        <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">Open ad ↗</a>
-        {(ad.assets?.length ?? 0) > 1 && <select aria-label="Creative file" value={asset} onChange={e=>setAsset(Number(e.target.value))}>
-          {ad.assets?.map(file=><option key={file.index} value={file.index}>{file.kind} {file.index+1}</option>)}
-        </select>}
-        {!!ad.assets?.length && <button className="link" disabled={busy} onClick={async ()=>{
-          setBusy(true);
-          setState("");
-          const result = await download(scope,ad,asset,onLock);
-          setState(result.error === "expired" ? "Media expired. Run a fresh scan." :
-            result.error ? "Download unavailable" : "Download started");
-          setBusy(false);
-        }}>Download</button>}
+        <button className="bookmark-action" aria-label={bookmarked ? "Remove saved ad" : "Save ad"} aria-pressed={bookmarked}
+          disabled={saving || !saved.ready} onClick={async ()=>{
+            setSaving(true);
+            try {
+              if (bookmarked) await saved.remove(ad.adArchiveId);
+              else await saved.save({ad,scanId:scope.scanId,capturedAt,pageId:scope.pageId});
+            } catch (error) { setState(error instanceof Error ? error.message : "Could not update saved ads."); }
+            finally { setSaving(false); }
+          }}><BookmarkSimpleIcon aria-hidden="true" weight={bookmarked ? "fill" : "regular"}/>{bookmarked ? "Saved" : "Save"}</button>
+        <a href={"https://www.facebook.com/ads/library/?id="+ad.adArchiveId} target="_blank" rel="noreferrer">Open ad <ArrowSquareOutIcon aria-hidden="true"/></a>
+        {files.length > 0 && <div className="creative-download">
+          {files.length > 1 && <select aria-label="Creative file" value={asset} onChange={e=>setAsset(Number(e.target.value))}>
+            {files.map(file=><option key={file.index} value={file.index}>{file.kind} {file.index+1}</option>)}
+          </select>}
+          <button aria-label="Download" title="Download creative" disabled={busy} onClick={async ()=>{
+            setBusy(true);
+            setState("");
+            const result = await download(scope,ad,asset,onLock);
+            setState(result.error === "expired" ? "Media expired. Run a fresh scan." :
+              result.error ? "Download unavailable" : "Download started");
+            setBusy(false);
+          }}><DownloadSimpleIcon aria-hidden="true"/>{files.length === 1 && "Download"}</button>
+        </div>}
       </div>
-      {ad.landingDomain && <small className="creative-domain">{ad.landingDomain}</small>}
       {state && <small role="status">{state}</small>}
-    </div>
-  </article>;
+  </CreativeCard>;
 }
 
 export function Research(props: Props) {
   const {ads,scope,capturedAt,coverage,onLock} = props;
+  const saved = useSaved();
   const [status,setStatus] = useState("");
   const [format,setFormat] = useState("");
   const [destination,setDestination] = useState("");
@@ -141,6 +141,14 @@ export function Research(props: Props) {
   const [tab,setTab] = useState<(typeof resultTabs)[number]>("Ads");
   const [enabled,setEnabled] = useState(()=>localStorage.getItem("libraryBadges") !== "off");
   useBadges(props,enabled);
+  useEffect(()=>{
+    if (!saved.ready) return;
+    const byId = new Map(ads.map(ad=>[ad.adArchiveId,ad]));
+    if (saved.rows.some(row=>{
+      const ad = byId.get(row.ad.adArchiveId);
+      return ad && (!row.pageId || (!row.ad.thumbnailUrl && ad.thumbnailUrl));
+    })) void saved.fillPreviews(byId,scope.pageId).catch(()=>{});
+  },[ads,saved,scope.pageId]);
   const visible = useMemo(()=>ads.filter(ad=>
     (!status || classify(ad) === status) &&
     (!format || ad.mediaType === format) &&
@@ -156,7 +164,6 @@ export function Research(props: Props) {
   const pages = tally(ads,"landingPath");
   const domains = tally(ads,"landingDomain");
   const counts = Object.fromEntries(statuses.map(group=>[group,ads.filter(ad=>classify(ad) === group).length]));
-  const downloadable = ads.filter(ad=>ad.assets?.length);
 
   function apply(next:{status?:string;format?:string;path?:string;domain?:string}) {
     setStatus(next.status ?? "");
@@ -188,7 +195,7 @@ export function Research(props: Props) {
     <div className="stack" id="research-view" role="tabpanel" aria-labelledby={"research-tab-"+tab}>
     {tab === "Summary" && <>
     <section>
-      <h2>Scan results · {coverage === "capped" ? "First 100 records" : "Active ads"}</h2>
+      <h2>Scan results · {coverage === "capped" ? "First "+props.captureLimit+" records" : "Active ads"}</h2>
       <div className="metrics">{["",...statuses.slice(0,3)].map(group=>
         <button key={group} className={group} aria-pressed={status === group} onClick={()=>drillDown({status:group})}>
           <strong>{group ? counts[group] : ads.length}</strong><span>{group || "All ads"}</span>
@@ -213,8 +220,14 @@ export function Research(props: Props) {
       </table>
       {!!pages.length && <>
         <h2>Top landing pages</h2>
-        {pages.slice(0,allPages ? pages.length : 5).map(([value,count])=>
-          <button key={value} className="destination" title={value} onClick={()=>drillDown({path:value})}><span>{value}</span><b>{count}</b></button>)}
+        {pages.slice(0,allPages ? pages.length : 5).map(([value,count])=>{
+          const url = landingPageUrl(value);
+          return <div key={value} className="landing-page-row">
+            <button className="destination" title={value} onClick={()=>drillDown({path:value})}><span>{value}</span><b>{count}</b></button>
+            {url && <a className="landing-page-link" href={url} target="_blank" rel="noopener noreferrer"
+              aria-label={"Open landing page: "+value}>Open <ArrowSquareOutIcon aria-hidden="true"/></a>}
+          </div>;
+        })}
         {pages.length > 5 && <button onClick={()=>setAllPages(!allPages)}>{allPages ? "Show fewer" : "View all pages"}</button>}
         <h2>Websites</h2>
         {domains.map(([value,count])=>
@@ -222,6 +235,9 @@ export function Research(props: Props) {
       </>}
     </section>}
     <MatchedProducts key={scope.scanId} workspaceId={scope.workspaceId} scanId={scope.scanId} onLock={onLock}/>
+    <section><label>Download folder<input maxLength={64}
+      defaultValue={localStorage.getItem(folderKey(scope.workspaceId)) ?? safeFolder(ads[0]?.pageName ?? "ads")}
+      onChange={event=>localStorage.setItem(folderKey(scope.workspaceId),event.target.value)}/></label></section>
     </>}
     {tab === "Ads" && <>
     <section className="filters research-filters">
@@ -240,14 +256,11 @@ export function Research(props: Props) {
           {Object.entries(destinations).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       </details>
     </section>
-    {visible.length ? <section className="cards">{visible.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock}}/>)}</section>
+    {visible.length ? <section className="cards">{visible.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock,capturedAt}}/>)}</section>
       : <section>{ads.length ? "No ads match this filter." : "No active ads found for this country."}</section>}
     </>}
-    {tab === "Download" && <section className="cards">
-      <h2>Downloadable creatives</h2>
-      {downloadable.length ? downloadable.map(ad=><AdRow key={ad.adArchiveId} {...{ad,scope,onLock}}/>)
-        : <p>No downloadable files in this scan.</p>}
-    </section>}
+    {tab === "Download" && <BulkExport rows={ads.map(ad=>({ad,scanId:scope.scanId,capturedAt}))}
+      workspaceId={scope.workspaceId} onLock={onLock}/>}
     {tab === "Settings" && <section>
       <label>Library card badges<input type="checkbox" checked={enabled} onChange={event=>{
         const show = event.target.checked;

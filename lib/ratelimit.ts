@@ -123,6 +123,7 @@ export const exportRateLimiter = createLimiter(5, "1 m", "rl:export:analytics");
  * 5. Ad refresh and crawler trigger protection (10 requests / 1 minute per IP/user)
  */
 export const scanRateLimiter = createLimiter(10, "1 m", "rl:scan:refresh");
+export const extensionExportRateLimiter = createLimiter(120, "1 m", "rl:extension:export");
 
 export interface RateLimitResult {
   success: boolean;

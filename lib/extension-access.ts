@@ -8,6 +8,7 @@ const methods: Record<string, string> = {
   "/api/extension/auth": "POST",
   "/api/extension/workspaces": "GET",
   "/api/extension/page-status": "GET",
+  "/api/extension/save-page": "POST",
   "/api/extension/scan": "POST",
 };
 
@@ -28,8 +29,8 @@ export function reply(body: object, status = 200, retry?: number) {
 
 export async function checkExtension(request: Request) {
   const path = new URL(request.url).pathname;
-  const scan = /^\/api\/extension\/scan\/[a-f0-9-]{36}(?:\/(ads|cancel|media|products))?$/.exec(path);
-  const method = scan ? (scan[1] === "cancel" ? "POST" : "GET") : methods[path];
+  const scan = /^\/api\/extension\/scan\/[a-f0-9-]{36}(?:\/(ads|cancel|media|products|enroll|export))?$/.exec(path);
+  const method = scan ? (["cancel","enroll"].includes(scan[1]) ? "POST" : "GET") : methods[path];
   const supplied = request.headers.get("origin");
   if (!method) return reply({ error: "not_found" }, 404);
   if (supplied !== null && supplied !== origin) return reply({ error: "origin_denied" }, 403);

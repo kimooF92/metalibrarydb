@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { creativeScans, queue, trackedPages, scanHistory } from "@/db/schema";
 import { eq, and, inArray, sql } from "drizzle-orm";
 import { getApifyTokens } from "@/lib/apify";
+import { isExtensionCloudPage } from "./extension-cloud-policy";
 
 export type CreativeRunnerType = "local" | "apify";
 
@@ -32,6 +33,14 @@ export async function dispatchCreativeScanForBrand(
   options: DispatchCreativeScanOptions
 ): Promise<DispatchCreativeScanResult> {
   const { trackedPageId, priority = 10, webhookBaseUrl } = options;
+  if (await isExtensionCloudPage(trackedPageId)) {
+    const { startTrackedExtensionScan } = await import("./extension-scheduler");
+    const response = await startTrackedExtensionScan(trackedPageId);
+    const state = await response.json();
+    const success = response.ok && ["queued","running","succeeded"].includes(state.status);
+    return {success,status:success ? "apify_launched" : "failed",runner:"apify",
+      message:success ? "Cloud scan started for extension-enrolled brand." : "Cloud scan unavailable."};
+  }
   let runner: CreativeRunnerType = options.runner || "local";
 
   // If apify requested, check if any tokens configured. If not, fallback to local.

@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect } from "react";
+import { appOrigin } from "./app-origin";
 
 type Product = {id:string;url:string;title:string|null;price:string|null;currency:string|null};
 declare const chrome: {runtime:{sendMessage(message:object):Promise<{
@@ -40,7 +41,7 @@ export function MatchedProducts({workspaceId,scanId,onLock}:{
     {error && <p role="alert">{error}</p>}
     {items && <p role="status">{items.length} matched products · {checked} landing pages checked</p>}
     {items?.map(product=><a className="destination" key={product.id}
-      href={"https://metalibrarydb.vercel.app/spy?productId="+encodeURIComponent(product.id)}
+      href={appOrigin+"/spy?productId="+encodeURIComponent(product.id)}
       target="_blank" rel="noreferrer">
       <span>{product.title || new URL(product.url).hostname}</span>
       <b>{[product.price,product.currency].filter(Boolean).join(" ") || "View product"}</b>
