@@ -10,6 +10,7 @@ import { useToast } from "@/components/toast-context";
 import { cn, getCleanDomain, resolveDestinationUrl } from "@/lib/utils";
 import { isGenuineVideoUrl, resolveAdMediaDisplayState } from "@/lib/fb-cdn";
 import { getSmartMediaUrl } from "@/lib/image-proxy-url";
+import { useAdVideoPlayback } from "@/lib/use-ad-video-playback";
 import {
   X,
   ChevronLeft,
@@ -66,7 +67,6 @@ export function ProductCreativeView({
   const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
   const [copiedCopy, setCopiedCopy] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
-  const [videoError, setVideoError] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
 
@@ -77,7 +77,6 @@ export function ProductCreativeView({
   // Reset transient states on ad switch
   useEffect(() => {
     setIsCaptionExpanded(false);
-    setVideoError(false);
     setImgError(false);
     setCurrentTime(0);
     autoRefreshedErrorKeyRef.current = null;
@@ -122,7 +121,6 @@ export function ProductCreativeView({
   const smartThumbnail = rawThumbnail ? getSmartMediaUrl(rawThumbnail) : null;
   const {
     activeVideo,
-    isVideoPlaybackError,
     isExpiredVideoBanner,
     isImageLoadError,
     needsMediaRefresh,
@@ -130,23 +128,22 @@ export function ProductCreativeView({
     isVideoAd: isVideo,
     videoUrl,
     thumbnailOrImageUrl: rawThumbnail,
-    videoError,
     imgError,
   });
+  const playback = useAdVideoPlayback(activeVideo, ad?.id);
 
   // Reset error states when refreshed media URLs arrive or a refresh cycle completes
   useEffect(() => {
-    setVideoError(false);
     setImgError(false);
   }, [videoUrl, rawThumbnail]);
 
   useEffect(() => {
     if (wasRefreshingRef.current && !isRefreshingMedia) {
-      setVideoError(false);
+      playback.retry();
       setImgError(false);
     }
     wasRefreshingRef.current = isRefreshingMedia;
-  }, [isRefreshingMedia]);
+  }, [isRefreshingMedia, playback.retry]);
 
   // Auto-refresh once when media CDN link is genuinely expired or completely missing
   useEffect(() => {
@@ -488,13 +485,13 @@ export function ProductCreativeView({
               )}
 
               {/* Transient Browser Playback / Load Error Notice (CDN token still valid) */}
-              {!needsMediaRefresh && (isVideoPlaybackError || isImageLoadError) && (
+              {!needsMediaRefresh && (playback.failed || isImageLoadError) && (
                 <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 text-[11px] backdrop-blur-md">
                   <div className="flex items-center gap-1.5 truncate">
                     <AlertTriangle className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                     <span className="truncate">
-                      {isVideoPlaybackError
-                        ? "Video playback interrupted • Showing snapshot"
+                      {playback.failed
+                        ? smartThumbnail ? "Video unavailable • Showing snapshot" : "Video unavailable"
                         : "Media failed to load"}
                     </span>
                   </div>
@@ -502,11 +499,8 @@ export function ProductCreativeView({
                     <button
                       type="button"
                       onClick={() => {
-                        setVideoError(false);
+                        playback.retry();
                         setImgError(false);
-                        if (videoRef.current) {
-                          videoRef.current.load();
-                        }
                       }}
                       className="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-bold border border-indigo-400/30 flex items-center gap-1 cursor-pointer"
                     >
@@ -527,22 +521,18 @@ export function ProductCreativeView({
                 </div>
               )}
 
-              {activeVideo ? (
+              {playback.src ? (
                 <video
-                  key={activeVideo}
+                  key={playback.src}
                   ref={videoRef}
-                  src={activeVideo}
+                  src={playback.src}
                   poster={smartThumbnail || undefined}
                   controls
                   autoPlay
                   playsInline
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                  {...({ referrerPolicy: "no-referrer" } as any)}
                   className="w-full h-full object-contain bg-black"
-                  onError={(e) => {
-                    if (e.currentTarget.error?.code === 1) return; // Ignore MEDIA_ERR_ABORTED
-                    setVideoError(true);
-                  }}
+                  onError={playback.onError}
                 />
               ) : smartThumbnail ? (
                 <NextImage

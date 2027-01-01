@@ -29,6 +29,7 @@ import { getProxiedImageUrl, getSmartMediaUrl } from "@/lib/image-proxy-url";
 import { BrandLogo } from "@/components/brand-logo";
 import { AdTranscriptViewer } from "@/components/ad-transcript-viewer";
 import { useToast } from "@/components/toast-context";
+import { useAdVideoPlayback } from "@/lib/use-ad-video-playback";
 
 export interface ImagePreviewModalProps {
   isOpen: boolean;
@@ -81,7 +82,6 @@ export function ImagePreviewModal({
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [currentTime, setCurrentTime] = useState(0);
   const [activeTab, setActiveTab] = useState<"overview" | "transcript">(initialTab);
-  const [videoError, setVideoError] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
@@ -95,7 +95,6 @@ export function ImagePreviewModal({
   const currentOrFallbackImage = imageUrls[currentIndex] || imageUrls[0] || fallbackThumbnail || null;
   const {
     activeVideo,
-    isVideoPlaybackError,
     isExpiredVideoBanner,
     isImageLoadError,
     isExpiredImageBanner,
@@ -103,9 +102,9 @@ export function ImagePreviewModal({
     isVideoAd,
     videoUrl,
     thumbnailOrImageUrl: currentOrFallbackImage,
-    videoError,
     imgError,
   });
+  const playback = useAdVideoPlayback(isOpen ? activeVideo : null, adId);
   const isExpiredVideo = isExpiredVideoBanner;
   const isVideoSnapshotOnly = isVideoAd && !videoUrl;
 
@@ -125,17 +124,16 @@ export function ImagePreviewModal({
   }, [isOpen, initialTab, adId]);
 
   useEffect(() => {
-    setVideoError(false);
     setImgError(false);
   }, [videoUrl, imageUrls, fallbackThumbnail, isOpen]);
 
   useEffect(() => {
     if (wasRefreshingRef.current && !isRefreshingMedia) {
-      setVideoError(false);
+      playback.retry();
       setImgError(false);
     }
     wasRefreshingRef.current = isRefreshingMedia;
-  }, [isRefreshingMedia]);
+  }, [isRefreshingMedia, playback.retry]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -517,22 +515,18 @@ export function ImagePreviewModal({
             )}
 
             {/* Transient Browser Playback / Load Error Notice (CDN token still valid) */}
-            {!isExpiredVideo && !isExpiredImage && (isVideoPlaybackError || isImageLoadError) && (
+            {!isExpiredVideo && !isExpiredImage && (playback.failed || isImageLoadError) && (
               <div className="absolute top-3 left-3 right-3 sm:right-auto z-30 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700/70 text-slate-200 text-xs shadow-lg backdrop-blur-md">
                 <AlertTriangle className="w-4 h-4 text-indigo-400 shrink-0" />
                 <span className="truncate">
-                  {isVideoPlaybackError
-                    ? "Video playback interrupted • Showing snapshot"
-                    : "Image failed to load"}
+                  {playback.failed ? "Video unavailable" : "Image failed to load"}
+                  {playback.failed && currentOrFallbackImage && !imgError && " • Showing snapshot"}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    setVideoError(false);
+                    playback.retry();
                     setImgError(false);
-                    if (videoRef.current) {
-                      videoRef.current.load();
-                    }
                   }}
                   className="ml-auto sm:ml-2 px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold border border-indigo-400/30 flex items-center gap-1 cursor-pointer shrink-0"
                 >
@@ -568,32 +562,28 @@ export function ImagePreviewModal({
 
             {/* Media Player Element */}
             <div className="relative flex items-center justify-center max-h-[75vh] max-w-full rounded-xl overflow-hidden shadow-2xl border border-slate-800/80 bg-slate-950">
-              {activeVideo ? (
+              {playback.src ? (
                 <video
-                  key={activeVideo}
+                  key={playback.src}
                   ref={videoRef}
-                  src={activeVideo}
+                  src={playback.src}
                   poster={getSmartMediaUrl(fallbackThumbnail) || undefined}
                   controls
                   autoPlay
                   playsInline
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                  {...({ referrerPolicy: "no-referrer" } as any)}
                   className="max-h-[75vh] max-w-full object-contain rounded-xl"
-                  onError={(e) => {
-                    if (e.currentTarget.error?.code === 1) return; // Ignore MEDIA_ERR_ABORTED
-                    setVideoError(true);
-                  }}
+                  onError={playback.onError}
                 />
-              ) : currentMedia || fallbackThumbnail ? (
+              ) : currentOrFallbackImage ? (
                 <img
-                  src={getSmartMediaUrl(currentMedia || fallbackThumbnail)}
+                  src={getSmartMediaUrl(currentOrFallbackImage)}
                   alt={title || pageName || "Ad preview"}
                   referrerPolicy="no-referrer"
                   className="max-h-[75vh] max-w-full object-contain rounded-xl select-none"
                   onError={(e) => {
                     const target = e.currentTarget;
-                    const source = currentMedia || fallbackThumbnail;
+                    const source = currentOrFallbackImage;
                     if (source && !target.src.includes("/api/spy/image-proxy")) {
                       target.src = `/api/spy/image-proxy?url=${encodeURIComponent(source)}`;
                     } else {
