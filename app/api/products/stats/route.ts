@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { ads, scrapedProducts } from "@/db/schema";
-import { count, sql, and, eq } from "drizzle-orm";
+import { count, sql, and, eq, exists } from "drizzle-orm";
 import { validateApiSecret, getRoleFromRequest } from "@/lib/api-guard";
 import { PRIVATE_AUTH_VARY, PRIVATE_READ_CACHE_CONTROL } from "@/lib/http-cache";
 import { getActiveWorkspace } from "@/lib/workspace-server";
@@ -69,6 +69,17 @@ export async function GET(req: NextRequest) {
     }
 
     const favColumn = role === "staff" ? scrapedProducts.isFavoriteStaff : scrapedProducts.isFavorite;
+    const hasOlderAd = exists(
+      db
+        .select({ one: sql`1` })
+        .from(ads)
+        .where(
+          and(
+            eq(ads.productId, scrapedProducts.id),
+            sql`COALESCE(${ads.startedRunningOn}, ${ads.firstSeenAt}) <= NOW() - INTERVAL '30 days'`,
+          ),
+        ),
+    );
 
     // Execute summary queries in parallel scoped to active workspace
     const [productStatsRows, activeAdsStatsRows, nicheCountRows] = await Promise.all([
@@ -80,11 +91,7 @@ export async function GET(req: NextRequest) {
           successful: sql<number>`COUNT(CASE WHEN ${scrapedProducts.scrapeStatus} = 'success' THEN 1 END)`.mapWith(Number),
           pending: sql<number>`COUNT(CASE WHEN ${scrapedProducts.scrapeStatus} NOT IN ('success', 'deleted', 'ignored') OR ${scrapedProducts.currentPrice} IS NULL THEN 1 END)`.mapWith(Number),
           newThisWeek: sql<number>`COUNT(CASE WHEN ${scrapedProducts.createdAt} >= NOW() - INTERVAL '7 days' THEN 1 END)`.mapWith(Number),
-          evergreenCount: sql<number>`COUNT(CASE WHEN ${scrapedProducts.createdAt} <= NOW() - INTERVAL '30 days' OR EXISTS (
-            SELECT 1 FROM ${ads}
-            WHERE ${ads.productId} = ${scrapedProducts.id}
-            AND COALESCE(${ads.startedRunningOn}, ${ads.firstSeenAt}) <= NOW() - INTERVAL '30 days'
-          ) THEN 1 END)`.mapWith(Number),
+          evergreenCount: sql<number>`COUNT(CASE WHEN ${scrapedProducts.createdAt} <= NOW() - INTERVAL '30 days' OR ${hasOlderAd} THEN 1 END)`.mapWith(Number),
           shopifyCount: sql<number>`COUNT(CASE WHEN LOWER(${scrapedProducts.storePlatform}) LIKE '%shopify%' THEN 1 END)`.mapWith(Number),
           youcanCount: sql<number>`COUNT(CASE WHEN LOWER(${scrapedProducts.storePlatform}) LIKE '%youcan%' THEN 1 END)`.mapWith(Number),
           woocommerceCount: sql<number>`COUNT(CASE WHEN LOWER(${scrapedProducts.storePlatform}) LIKE '%woocommerce%' THEN 1 END)`.mapWith(Number),

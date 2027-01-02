@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { ads, adObservations, scrapedProducts } from "@/db/schema";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { canonicalizeStoreUrl } from "@/lib/discovery-product-selector";
 import { normalizeProductUrl as normalizeUrlParser } from "@/lib/url-parser";
 import { isValidPageId } from "@/lib/utils";
@@ -371,7 +371,11 @@ export async function syncMatchedProductsAndBackfillPageAds(params: {
 
   try {
     const pageAdFilters = [
-      sql`${ads.id} = ANY(ARRAY(SELECT ${adObservations.adId} FROM ${adObservations} WHERE ${adObservations.trackedPageId} = ${trackedPageId}))`,
+      exists(
+        db.select({ one: sql`1` })
+          .from(adObservations)
+          .where(and(eq(adObservations.adId, ads.id), eq(adObservations.trackedPageId, trackedPageId))),
+      ),
     ];
     if (validPageId) {
       pageAdFilters.push(eq(ads.pageId, validPageId));

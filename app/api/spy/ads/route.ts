@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { ads, adObservations, trackedPages, scrapedProducts } from "@/db/schema";
-import { eq, ilike, gte, lte, and, sql, desc, asc, or, not, inArray, isNull } from "drizzle-orm";
+import { eq, ilike, gte, lte, and, sql, desc, asc, or, not, inArray, isNull, exists, isNotNull } from "drizzle-orm";
 import { validateApiSecret } from "@/lib/api-guard";
 import { calculateWinnerScore } from "@/lib/winner-score";
 import { enrichAdsWithProductClusters } from "@/lib/product-clustering";
@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
     const forceRefresh = searchParams.get("_t") !== null || searchParams.get("refresh") === "true";
     const cacheVersion = await getEntityCacheVersion(activeWorkspace.id, "spy_ads");
     const filterHash = buildCanonicalFilterHash(searchParams);
-    const cacheKey = `cache:spy_ads:${activeWorkspace.id}:v${cacheVersion}:${filterHash}`;
+    const cacheKey = `cache:spy_ads:${activeWorkspace.id}:v2:v${cacheVersion}:${filterHash}`;
 
     if (!forceRefresh) {
       const cached = await getCached<any>(cacheKey);
@@ -77,9 +77,9 @@ export async function GET(req: NextRequest) {
     const conditions = [];
 
     // Scope to active workspace unless deep-linking to a specific brand/page ID or product
-    if (!trackedPageId && !sisterPageId && !brandDomainId && !productId) {
-      conditions.push(eq(trackedPages.workspaceId, activeWorkspace.id));
-    }
+    const workspaceFilter = !trackedPageId && !sisterPageId && !brandDomainId && !productId
+      ? eq(trackedPages.workspaceId, activeWorkspace.id)
+      : undefined;
 
     // Apply Smart Presets if designated
     if (smartPreset === "multi_angle") {
@@ -340,37 +340,40 @@ export async function GET(req: NextRequest) {
       conditions.push(or(eq(ads.isArchived, false), sql`${ads.isArchived} IS NULL`));
     }
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+    const whereClause = and(workspaceFilter, ...conditions);
 
-    // Build CTE subquery — innerJoin on adObservations so we always have duplication/active metadata.
-    // DISTINCT ON (ads.id) keeps the latest observation per ad deterministically.
+    const adFields = {
+      id: ads.id,
+      adArchiveId: ads.adArchiveId,
+      pageId: ads.pageId,
+      pageName: ads.pageName,
+      startedRunningOn: ads.startedRunningOn,
+      caption: ads.caption,
+      title: ads.title,
+      ctaText: ads.ctaText,
+      linkUrl: ads.linkUrl,
+      productId: ads.productId,
+      mediaType: ads.mediaType,
+      mediaUrls: ads.mediaUrls,
+      ...(includeMedia
+        ? {
+          storyboardUrls: ads.storyboardUrls,
+        }
+        : {}),
+      thumbnailUrl: ads.thumbnailUrl,
+      thumbnailStoragePath: ads.thumbnailStoragePath,
+      firstSeenAt: ads.firstSeenAt,
+      lastSeenAt: ads.lastSeenAt,
+      isArchived: ads.isArchived,
+      archivedAt: ads.archivedAt,
+      createdAt: ads.createdAt,
+      updatedAt: ads.updatedAt,
+    };
+
+    // DISTINCT ON keeps the latest observation that satisfies the filters.
     const subquery = db
       .selectDistinctOn([ads.id], {
-        id: ads.id,
-        adArchiveId: ads.adArchiveId,
-        pageId: ads.pageId,
-        pageName: ads.pageName,
-        startedRunningOn: ads.startedRunningOn,
-        caption: ads.caption,
-        title: ads.title,
-        ctaText: ads.ctaText,
-        linkUrl: ads.linkUrl,
-        productId: ads.productId,
-        mediaType: ads.mediaType,
-        mediaUrls: ads.mediaUrls,
-        ...(includeMedia
-          ? {
-            storyboardUrls: ads.storyboardUrls,
-          }
-          : {}),
-        thumbnailUrl: ads.thumbnailUrl,
-        thumbnailStoragePath: ads.thumbnailStoragePath,
-        firstSeenAt: ads.firstSeenAt,
-        lastSeenAt: ads.lastSeenAt,
-        isArchived: ads.isArchived,
-        archivedAt: ads.archivedAt,
-        createdAt: ads.createdAt,
-        updatedAt: ads.updatedAt,
+        ...adFields,
         duplicationCount: sql<number>`COALESCE(${adObservations.duplicationCount}, 1)`.as("duplication_count"),
         isActive: sql<boolean>`COALESCE(${adObservations.isActive}, CASE WHEN ${ads.isArchived} = true THEN false ELSE true END)`.as("is_active"),
         trackedPageId: sql<string>`COALESCE(${adObservations.trackedPageId}, ${trackedPages.id})`.as("tracked_page_id"),
@@ -463,73 +466,73 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    const isDefaultRecentFastPath =
-      (sortBy === "recently_observed" || sortBy === "last_seen_at") &&
-      sortOrder === "desc" &&
-      !smartPreset &&
-      !search &&
-      !brandDomainId &&
-      !trackedPageId &&
-      !sisterPageId &&
-      !isWatchlisted &&
-      !productId &&
-      minProductCreatives === 0 &&
-      excludePageIds.length === 0 &&
-      minDuplications <= 1 &&
-      minWinnerScore <= 0 &&
-      (!status || status === "all") &&
-      (!ctaText || ctaText === "all") &&
-      !dateFrom &&
-      !dateTo &&
-      minDaysRunning <= 0 &&
-      (!mediaType || mediaType === "all") &&
-      !includeArchived;
+    const timestampSort =
+      sortBy === "recently_observed" || sortBy === "last_seen_at" ? ads.lastSeenAt
+        : sortBy === "first_seen_at" ? ads.firstSeenAt
+          : sortBy === "created_at" ? ads.createdAt : undefined;
 
-    let rows: any[];
-    if (isDefaultRecentFastPath) {
-      const fastResult = await db.execute(sql`
-        SELECT
-          a.id,
-          a.ad_archive_id AS "adArchiveId",
-          a.page_id AS "pageId",
-          a.page_name AS "pageName",
-          a.started_running_on AS "startedRunningOn",
-          a.caption,
-          a.title,
-          a.cta_text AS "ctaText",
-          a.link_url AS "linkUrl",
-          a.product_id AS "productId",
-          a.media_type AS "mediaType",
-          a.media_urls AS "mediaUrls",
-          ${includeMedia ? sql`a.storyboard_urls AS "storyboardUrls",` : sql``}
-          a.thumbnail_url AS "thumbnailUrl",
-          a.thumbnail_storage_path AS "thumbnailStoragePath",
-          a.first_seen_at AS "firstSeenAt",
-          a.last_seen_at AS "lastSeenAt",
-          a.is_archived AS "isArchived",
-          a.archived_at AS "archivedAt",
-          a.created_at AS "createdAt",
-          a.updated_at AS "updatedAt",
-          COALESCE(lo.duplication_count, 1) AS "duplicationCount",
-          COALESCE(lo.is_active, CASE WHEN a.is_archived = true THEN false ELSE true END) AS "isActive",
-          COALESCE(lo.tracked_page_id, tp.id) AS "trackedPageId",
-          COALESCE(tp.display_name, a.page_name) AS "pageDisplayName"
-        FROM ads a
-        CROSS JOIN LATERAL (
-          SELECT ao.duplication_count, ao.is_active, ao.tracked_page_id
-          FROM ad_observations ao
-          WHERE ao.ad_id = a.id
-          ORDER BY ao.observed_at DESC
-          LIMIT 1
-        ) lo
-        INNER JOIN tracked_pages tp ON tp.id = lo.tracked_page_id
-        WHERE tp.workspace_id = ${activeWorkspace.id}::uuid
-          AND (a.is_archived = false OR a.is_archived IS NULL)
-        ORDER BY a.last_seen_at DESC, a.started_running_on DESC, a.id DESC
-        LIMIT ${limit}
-        OFFSET ${offset}
-      `);
-      rows = (fastResult as any).rows ?? (Array.isArray(fastResult) ? fastResult : []);
+    const canRankBeforeLoadingObservations =
+      workspaceFilter && timestampSort &&
+      !smartPreset && !search && !isWatchlisted && excludePageIds.length === 0 &&
+      minDuplications <= 1 && minWinnerScore <= 0 && (!status || status === "all");
+
+    let rows;
+    let rankedWhere;
+    if (canRankBeforeLoadingObservations && timestampSort) {
+      const matchingPageFilter = and(workspaceFilter, eq(trackedPages.pageId, ads.pageId));
+      const matchingPage = db.select({ one: sql`1` }).from(trackedPages).where(matchingPageFilter);
+      const observedPage = db.select({ one: sql`1` })
+        .from(adObservations)
+        .innerJoin(trackedPages, eq(trackedPages.id, adObservations.trackedPageId))
+        .where(and(workspaceFilter, eq(adObservations.adId, ads.id)));
+
+      rankedWhere = and(or(exists(matchingPage), exists(observedPage)), ...conditions);
+      const timestampOrder = sortOrder === "asc" ? asc : desc;
+      const rankOrder = [timestampOrder(timestampSort), desc(ads.startedRunningOn), desc(ads.id)];
+      const rankedAds = db.select({ id: ads.id }).from(ads)
+        .where(rankedWhere)
+        .orderBy(...rankOrder)
+        .limit(limit)
+        .offset(offset)
+        .as("ranked_ads");
+
+      const directPage = db
+        .select({ id: trackedPages.id, displayName: trackedPages.displayName })
+        .from(trackedPages)
+        .where(matchingPageFilter)
+        .orderBy(trackedPages.id)
+        .limit(1)
+        .as("direct_page");
+      // A direct page match makes all observations eligible, as in the fallback join.
+      const latest = db.select({
+        trackedPageId: adObservations.trackedPageId,
+        workspacePageId: trackedPages.id,
+        displayName: trackedPages.displayName,
+        isActive: adObservations.isActive,
+        duplicationCount: adObservations.duplicationCount,
+      })
+        .from(adObservations)
+        .leftJoin(trackedPages, and(workspaceFilter, eq(trackedPages.id, adObservations.trackedPageId)))
+        .where(and(eq(adObservations.adId, ads.id), or(isNotNull(directPage.id), isNotNull(trackedPages.id))))
+        .orderBy(desc(adObservations.observedAt), desc(adObservations.id))
+        .limit(1)
+        .as("latest");
+
+      rows = await db.select({
+        ...adFields,
+        duplicationCount: sql<number>`COALESCE(${latest.duplicationCount}, 1)`.as("duplication_count"),
+        isActive: sql<boolean>`COALESCE(${latest.isActive}, NOT COALESCE(${ads.isArchived}, false))`.as("is_active"),
+        trackedPageId: sql<string>`COALESCE(${latest.trackedPageId}, ${directPage.id})`.as("tracked_page_id"),
+        pageDisplayName: sql<string>`COALESCE(
+          CASE WHEN ${latest.workspacePageId} IS NOT NULL THEN ${latest.displayName} ELSE ${directPage.displayName} END,
+          ${ads.pageName}
+        )`.as("page_display_name"),
+      })
+        .from(rankedAds)
+        .innerJoin(ads, eq(ads.id, rankedAds.id))
+        .leftJoinLateral(directPage, sql`true`)
+        .leftJoinLateral(latest, sql`true`)
+        .orderBy(...rankOrder);
     } else {
       rows = await db
         .select()
@@ -539,15 +542,16 @@ export async function GET(req: NextRequest) {
         .offset(offset);
     }
 
-    // Count total matching distinct ads safely
     let total = 0;
     try {
-      const [countResult] = await db
-        .select({ count: sql<number>`count(distinct ${ads.id})` })
-        .from(ads)
-        .leftJoin(adObservations, eq(ads.id, adObservations.adId))
-        .leftJoin(trackedPages, or(eq(adObservations.trackedPageId, trackedPages.id), eq(ads.pageId, trackedPages.pageId)))
-        .where(whereClause);
+      const [countResult] = rankedWhere
+        ? await db.select({ count: sql<number>`count(*)` }).from(ads).where(rankedWhere)
+        : await db
+          .select({ count: sql<number>`count(distinct ${ads.id})` })
+          .from(ads)
+          .leftJoin(adObservations, eq(ads.id, adObservations.adId))
+          .leftJoin(trackedPages, or(eq(adObservations.trackedPageId, trackedPages.id), eq(ads.pageId, trackedPages.pageId)))
+          .where(whereClause);
       total = Number(countResult?.count || 0);
     } catch (countErr) {
       console.warn("[Ad Feed] Count query warning:", countErr);
