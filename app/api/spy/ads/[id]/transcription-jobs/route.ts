@@ -10,7 +10,7 @@ import { isGenuineVideoUrl } from "@/lib/fb-cdn";
 import { isQStashConfigured } from "@/lib/qstash";
 import { enqueueAdTranscription, executeTranscriptionOnInstaBox, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
 import { canAccessObservedAd } from "@/lib/ad-workspace-access";
-import { registerCompletedScript } from "@/lib/script-classification";
+import { registerCompletedScript } from "@/lib/script-registration";
 import { scriptVideoIdentity } from "@/lib/script-pilot-policy";
 
 export const dynamic = "force-dynamic";

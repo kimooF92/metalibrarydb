@@ -4,7 +4,7 @@ import { db, type DB } from "@/db";
 import { ads, adObservations, adScripts, adTranscripts, scrapedProducts, scriptTranscriptionAdmissions, trackedPages } from "@/db/schema";
 import { observedInWorkspace } from "@/lib/ad-workspace-access";
 import { isPublicQStashCallbackUrl, isQStashConfigured } from "@/lib/qstash";
-import { registerCompletedScript } from "@/lib/script-classification";
+import { registerCompletedScript } from "@/lib/script-registration";
 import { refreshScriptMetrics, scriptMetrics, workspaceAdMetrics } from "@/lib/script-metrics";
 import { isScriptPilotWorkspace, pilotVideoUrl, qualifiesForScriptPilot, scriptVideoIdentity } from "@/lib/script-pilot-policy";
 import { enqueueAdTranscription, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";

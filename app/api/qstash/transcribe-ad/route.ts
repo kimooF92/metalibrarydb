@@ -7,7 +7,7 @@ import { adTranscripts, scriptTranscriptionAdmissions } from "@/db/schema";
 import { canAccessObservedAd } from "@/lib/ad-workspace-access";
 import { validateAdminRole } from "@/lib/api-guard";
 import { setCached, forceReleaseLock } from "@/lib/cache-service";
-import { registerCompletedScript } from "@/lib/script-classification";
+import { registerCompletedScript } from "@/lib/script-registration";
 import { isScriptPilotWorkspace } from "@/lib/script-pilot-policy";
 import { finishScriptPilotAdmission } from "@/lib/script-pilot";
 import { executeTranscriptionOnInstaBox, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";

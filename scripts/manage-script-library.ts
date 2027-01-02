@@ -1,36 +1,21 @@
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { client, db } from "@/db";
-import { adScripts, adTranscripts, workspaces } from "@/db/schema";
+import { adTranscripts, workspaces } from "@/db/schema";
 import { observedInWorkspace } from "@/lib/ad-workspace-access";
-import { dispatchScriptClassification, expiredClassification, recordCompletedScript } from "@/lib/script-classification";
+import { recordCompletedScript } from "@/lib/script-registration";
 
-const options = z.tuple([z.enum(["seed", "requeue"]), z.guid(), z.coerce.number().int().min(1).max(25).optional()]);
+const options = z.tuple([z.literal("seed"), z.guid(), z.coerce.number().int().min(1).max(25).optional()]);
 
 async function main() {
   const args = process.argv.slice(2);
-  const recordOnly = args.includes("--record-only");
   const parsed = options.safeParse(args.filter((arg) => arg !== "--record-only"));
-  if (!parsed.success || (recordOnly && parsed.data[0] !== "seed")) {
-    throw new Error("Usage: npx tsx --env-file=.env.local scripts/manage-script-library.ts <seed|requeue> <workspace-uuid> [1-25] [--record-only for seed]");
+  if (!parsed.success) {
+    throw new Error("Usage: npx tsx --env-file=.env.local scripts/manage-script-library.ts seed <workspace-uuid> [1-25]");
   }
   const [mode, workspaceId, limit = 25] = parsed.data;
   const [workspace] = await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
   if (!workspace) throw new Error("Workspace not found.");
-  if (mode === "requeue") {
-    const jobs = await db.select({ id: adScripts.id, transcriptId: adScripts.transcriptId, revision: adScripts.transcriptRevision })
-      .from(adScripts).where(and(
-        eq(adScripts.workspaceId, workspaceId), observedInWorkspace(adScripts.adId, workspaceId),
-        or(eq(adScripts.classificationStatus, "pending"), eq(adScripts.classificationStatus, "failed"),
-          and(eq(adScripts.classificationStatus, "processing"), expiredClassification())),
-      )).orderBy(desc(adScripts.transcriptRevision)).limit(limit);
-    let dispatched = 0;
-    for (const job of jobs) if (await dispatchScriptClassification(job, true)) dispatched++;
-    console.log(JSON.stringify({ mode, selected: jobs.length, dispatched }));
-    if (dispatched !== jobs.length) process.exitCode = 1;
-    return;
-  }
-
   const transcripts = await db.select({ id: adTranscripts.id, adId: adTranscripts.adId })
     .from(adTranscripts).where(and(
       sql`${adTranscripts.status} = 'completed'`,
@@ -41,16 +26,11 @@ async function main() {
           and (newer.updated_at, newer.id) > (${adTranscripts.updatedAt}, ${adTranscripts.id})
       )`,
     )).orderBy(desc(adTranscripts.updatedAt), desc(adTranscripts.id)).limit(limit);
-  let pending = 0;
-  let dispatched = 0;
+  let recorded = 0;
   for (const transcript of transcripts) {
-    const job = await recordCompletedScript(workspaceId, transcript.adId, transcript.id);
-    if (!job) continue;
-    pending++;
-    if (!recordOnly && await dispatchScriptClassification(job)) dispatched++;
+    if (await recordCompletedScript(workspaceId, transcript.adId, transcript.id)) recorded++;
   }
-  console.log(JSON.stringify({ mode, selected: transcripts.length, pending, dispatched, recordOnly }));
-  if (!recordOnly && dispatched !== pending) process.exitCode = 1;
+  console.log(JSON.stringify({ mode, selected: transcripts.length, recorded }));
 }
 
 main().catch((error) => {

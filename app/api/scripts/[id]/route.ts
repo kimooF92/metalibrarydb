@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { validateAdminRole } from "@/lib/api-guard";
 import { getActiveWorkspace } from "@/lib/workspace-server";
-import { getScript, updateScriptCuration } from "@/lib/script-library";
+import { getScript, getScriptTranscript, updateScriptCuration } from "@/lib/script-library";
 import { scriptCuration } from "@/lib/script-taxonomy";
 
 type Context = { params: Promise<{ id: string }> };
@@ -13,7 +13,9 @@ export async function GET(request: Request, { params }: Context) {
   if (!z.uuid().safeParse(id).success) return Response.json({ error: "Script not found" }, { status: 404 });
 
   const workspace = await getActiveWorkspace(request);
-  const script = await getScript(workspace.id, id);
+  const script = new URL(request.url).searchParams.get("view") === "transcript"
+    ? await getScriptTranscript(workspace.id, id)
+    : await getScript(workspace.id, id);
   if (!script) return Response.json({ error: "Script not found" }, { status: 404 });
   return Response.json(script, { headers: { "Cache-Control": "private, no-store" } });
 }

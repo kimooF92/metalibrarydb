@@ -4,12 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { AdTranscriptViewer, type TranscriptSegment } from "@/components/ad-transcript-viewer";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import type { ScriptDetail } from "@/lib/script-library";
 import { scriptCuration } from "@/lib/script-taxonomy";
-
-const sectionLabels = {
-  hook: "Hook", problem: "Problem", solution: "Solution", proof: "Proof", offer: "Offer", callToAction: "Call to action",
-} as const;
 
 type Curation = Pick<ScriptDetail, "id" | "saved" | "tags" | "notes">;
 
@@ -91,7 +90,7 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
     <DialogContent
       containerClassName="items-stretch justify-end p-0 sm:p-0 md:p-0"
-      className="h-full max-w-3xl overflow-y-auto rounded-none bg-white dark:bg-slate-950"
+      className="h-full max-w-3xl overflow-y-auto rounded-none bg-background"
     >
       <DialogTitle className="pr-10 text-xl font-semibold">{script?.brand || "Script details"}</DialogTitle>
       {feedback && <p role="status" className="my-3 text-sm text-slate-600 dark:text-slate-300">{feedback}</p>}
@@ -126,24 +125,16 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
             }}
           />
         </div>}
-        {script.summary && <section className="space-y-3">
-          <h3 className="font-semibold">AI breakdown</h3>
-          <p dir="auto" className="text-sm">{script.summary}</p>
-          {script.breakdown && <dl className="grid gap-3 sm:grid-cols-2">
-            {Object.entries(sectionLabels).map(([key, label]) => {
-              const value = script.breakdown?.[key as keyof typeof sectionLabels];
-              return value ? <div key={key}><dt className="text-sm font-medium">{label}</dt><dd dir="auto" className="text-sm text-slate-600 dark:text-slate-300">{value}</dd></div> : null;
-            })}
-          </dl>}
-        </section>}
         <form className="space-y-3 border-t pt-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <h3 className="font-semibold">Workspace curation</h3>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} /> Saved</label>
-          <label className="block text-sm">Tags <span className="text-slate-500">(comma-separated)</span>
-            <input className="mt-1 w-full rounded-lg border bg-transparent p-2" value={tags} onChange={(event) => setTags(event.target.value)} />
+          <label className="flex items-center gap-2 text-sm" htmlFor="script-drawer-saved">
+            <Switch id="script-drawer-saved" checked={saved} onCheckedChange={setSaved} /> Saved
+          </label>
+          <label className="block text-sm">Tags <span className="text-muted-foreground">(comma-separated)</span>
+            <Input className="mt-1" value={tags} onChange={(event) => setTags(event.target.value)} />
           </label>
           <label className="block text-sm">Notes
-            <textarea className="mt-1 w-full rounded-lg border bg-transparent p-2" rows={3} maxLength={3000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+            <Textarea className="mt-1" rows={3} maxLength={3000} value={notes} onChange={(event) => setNotes(event.target.value)} />
           </label>
           <Button type="submit" disabled={isSaving}>{isSaving ? "Saving…" : "Save changes"}</Button>
         </form>

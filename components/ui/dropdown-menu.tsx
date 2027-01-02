@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import * as React from "react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
@@ -7,6 +7,10 @@ import { cn } from "@/lib/utils";
 export const DropdownMenu = MenuPrimitive.Root;
 export const DropdownMenuTrigger = MenuPrimitive.Trigger;
 export const DropdownMenuGroup = MenuPrimitive.Group;
+export const DropdownMenuRadioGroup = MenuPrimitive.RadioGroup;
+export const DropdownMenuRadioItemIndicator = MenuPrimitive.RadioItemIndicator;
+
+const itemClassName = "flex w-full items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 data-highlighted:bg-slate-100 dark:data-highlighted:bg-slate-800 data-highlighted:text-slate-900 dark:data-highlighted:text-slate-100 data-disabled:opacity-50 data-disabled:pointer-events-none cursor-pointer select-none outline-none transition-colors";
 
 export function DropdownMenuSeparator({
   className,
@@ -57,11 +61,12 @@ export function DropdownMenuItem({
 }: MenuPrimitive.Item.Props) {
   return (
     <MenuPrimitive.Item
-      className={cn(
-        "flex w-full items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 data-highlighted:bg-slate-100 dark:data-highlighted:bg-slate-800 data-highlighted:text-slate-900 dark:data-highlighted:text-slate-100 data-disabled:opacity-50 data-disabled:pointer-events-none cursor-pointer select-none outline-none transition-colors",
-        className
-      )}
+      className={cn(itemClassName, className)}
       {...props}
     />
   );
+}
+
+export function DropdownMenuRadioItem({ className, ...props }: MenuPrimitive.RadioItem.Props) {
+  return <MenuPrimitive.RadioItem className={cn(itemClassName, className)} {...props} />;
 }
