@@ -61,6 +61,17 @@ export function isGenuineVideoUrl(url: string | null | undefined): boolean {
   );
 }
 
+export function selectPlayableAdVideo(urls: readonly string[] | null | undefined): string | null {
+  const playable = urls?.filter((url) => {
+    const parsed = URL.parse(url);
+    const supported = parsed
+      ? parsed.protocol === "https:" && !parsed.username && !parsed.password
+      : url.startsWith("/api/spy/b2-media?key=");
+    return supported && isGenuineVideoUrl(url) && !isFbCdnUrlExpired(url);
+  });
+  return playable?.find(isPermanentMediaUrl) ?? playable?.[0] ?? null;
+}
+
 /**
  * Inspects a Meta / Facebook CDN URL for the `oe` (expiration) parameter.
  * Meta CDN URLs embed a hexadecimal unix timestamp in `oe`.

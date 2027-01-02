@@ -11,9 +11,19 @@ import {
   deduplicateAdsByMedia,
   mergeRefreshedAd,
   resolveAdMediaDisplayState,
+  selectPlayableAdVideo,
 } from "./fb-cdn";
 
 describe("fb-cdn utilities", () => {
+  it("prefers stored video and skips expired Meta video URLs in the script player", () => {
+    const expired = "https://video.xx.fbcdn.net/expired.mp4?oe=1";
+    const direct = "https://video.xx.fbcdn.net/direct.mp4";
+    const stored = "/api/spy/b2-media?key=videos%2Fstored.mp4";
+    assert.equal(selectPlayableAdVideo([expired, direct, stored]), stored);
+    assert.equal(selectPlayableAdVideo([expired, direct]), direct);
+    assert.equal(selectPlayableAdVideo([expired, "javascript:play.mp4", "//untrusted.test/play.mp4"]), null);
+  });
+
   it("correctly identifies FB CDN URLs", () => {
     assert.equal(isFbCdnUrl("https://video-mrs2-2.xx.fbcdn.net/o1/v/t2/sample.mp4"), true);
     assert.equal(isFbCdnUrl("https://scontent.xx.fbcdn.net/v/t39/sample.jpg"), true);

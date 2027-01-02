@@ -3,8 +3,9 @@ import { z } from "zod";
 import { db } from "@/db";
 import { ads, adScripts, adTranscripts, scrapedProducts } from "@/db/schema";
 import { observedInWorkspace } from "@/lib/ad-workspace-access";
-import { isGenuineVideoUrl } from "@/lib/fb-cdn";
+import { selectPlayableAdVideo } from "@/lib/fb-cdn";
 import { scriptFilterFields, scriptFilters } from "@/lib/script-library-filters";
+import { resolveDestinationUrl } from "@/lib/utils";
 
 export { scriptFilters };
 
@@ -125,8 +126,11 @@ export async function getScript(workspaceId: string, id: string) {
   const [row] = await db.select({
     ...card,
     adId: adScripts.adId,
+    adArchiveId: ads.adArchiveId,
+    adLinkUrl: ads.linkUrl,
     mediaUrls: ads.mediaUrls,
     notes: adScripts.notes,
+    product: { id: scrapedProducts.id, url: scrapedProducts.url },
     transcript: {
       status: adTranscripts.status,
       language: adTranscripts.language,
@@ -138,12 +142,19 @@ export async function getScript(workspaceId: string, id: string) {
     },
   }).from(adScripts).innerJoin(ads, eq(ads.id, adScripts.adId))
     .innerJoin(adTranscripts, scriptTranscriptJoin)
+    .leftJoin(scrapedProducts, scriptProductJoin(workspaceId))
     .where(and(eq(adScripts.id, id), scriptScope(workspaceId))).limit(1);
   if (!row) return null;
-  const { mediaUrls, transcript, ...script } = row;
+  const { mediaUrls, adLinkUrl, product, transcript, ...script } = row;
+  const destination = [product?.url, adLinkUrl].map((url) => resolveDestinationUrl(url)).find((url) => {
+    const parsed = url ? URL.parse(url) : null;
+    return parsed && (parsed.protocol === "https:" || parsed.protocol === "http:") && !parsed.username && !parsed.password;
+  });
   return {
     ...script,
-    videoUrl: mediaUrls?.find(isGenuineVideoUrl) ?? null,
+    productId: product?.id ?? null,
+    productUrl: destination ?? null,
+    videoUrl: selectPlayableAdVideo(mediaUrls),
     transcript: {
       ...transcript,
       durationSeconds: transcript.durationSeconds == null ? undefined : Number(transcript.durationSeconds),

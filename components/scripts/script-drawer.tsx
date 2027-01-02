@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AdTranscriptViewer, type TranscriptSegment } from "@/components/ad-transcript-viewer";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type { ScriptDetail } from "@/lib/script-library";
 import { scriptCuration } from "@/lib/script-taxonomy";
+import { selectPlayableAdVideo } from "@/lib/fb-cdn";
+import { useAdVideoPlayback } from "@/lib/use-ad-video-playback";
+import { requestAdMediaRefresh } from "@/lib/ad-media-refresh-client";
 
 type Curation = Pick<ScriptDetail, "id" | "saved" | "tags" | "notes">;
 
@@ -22,8 +26,11 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
   const [time, setTime] = useState(0);
   const [feedback, setFeedback] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [isRefreshingVideo, setIsRefreshingVideo] = useState(false);
+  const [videoFeedback, setVideoFeedback] = useState("");
   const player = useRef<HTMLVideoElement>(null);
   const endpoint = `/api/scripts/${id}`;
+  const playback = useAdVideoPlayback(script?.videoUrl ?? null, script?.adId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,6 +94,32 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
     }
   }
 
+  async function refreshVideo() {
+    if (!script || isRefreshingVideo) return;
+    setIsRefreshingVideo(true);
+    setVideoFeedback("");
+    try {
+      const result = await requestAdMediaRefresh(script.adId, { force: playback.failed });
+      const videoUrl = selectPlayableAdVideo([
+        ...(result.refreshedVideoUrl ? [result.refreshedVideoUrl] : []),
+        ...(result.ad?.mediaUrls ?? []),
+      ]);
+      if (!result.success || !videoUrl) {
+        setVideoFeedback("A playable video could not be recovered.");
+        return;
+      }
+      setScript((current) => current && {
+        ...current, videoUrl, thumbnailUrl: result.ad?.thumbnailUrl ?? current.thumbnailUrl,
+      });
+      setTime(0);
+      playback.retry();
+    } catch {
+      setVideoFeedback("Could not refresh the video. Try again.");
+    } finally {
+      setIsRefreshingVideo(false);
+    }
+  }
+
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
     <DialogContent
       containerClassName="items-stretch justify-end p-0 sm:p-0 md:p-0"
@@ -96,13 +129,29 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
       {feedback && <p role="status" className="my-3 text-sm text-slate-600 dark:text-slate-300">{feedback}</p>}
       {!script && !feedback && <p className="mt-4 text-sm">Loading script…</p>}
       {script && <div className="mt-4 space-y-5">
-        {script.videoUrl
-          ? <video ref={player} src={script.videoUrl} poster={script.thumbnailUrl ?? undefined} controls playsInline preload="metadata"
+        {playback.src
+          ? <video key={playback.src} ref={player} src={playback.src} poster={script.thumbnailUrl ?? undefined}
+              controls playsInline preload="none" autoPlay={false} onError={playback.onError}
               className="max-h-80 w-full rounded-xl bg-black"
               onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} />
-          : <p className="text-sm">Video unavailable.</p>}
+          : <div className="flex flex-wrap items-center gap-3 text-sm">
+            <Button type="button" variant="outline" onClick={refreshVideo} disabled={isRefreshingVideo}>
+              {isRefreshingVideo ? "Refreshing video…" : "Refresh video"}
+            </Button>
+            {/^\d+$/.test(script.adArchiveId) && <a className={buttonVariants({ variant: "link" })}
+              href={`https://www.facebook.com/ads/library/?id=${script.adArchiveId}`}
+              target="_blank" rel="noopener noreferrer">Watch on Meta Ad Library</a>}
+            {videoFeedback && <p role="status">{videoFeedback}</p>}
+          </div>}
         <div className="flex flex-wrap items-center gap-3">
           <Button onClick={copy} disabled={!script.transcript.fullText}>Copy Script</Button>
+          {script.productId && <Link href={`/products?productId=${encodeURIComponent(script.productId)}`}
+            className={buttonVariants({ variant: "outline" })} target="_blank" rel="noopener noreferrer"
+            prefetch={false}>View product</Link>}
+          {script.productUrl && <a href={script.productUrl} target="_blank" rel="noopener noreferrer"
+            className={buttonVariants({ variant: script.productId ? "link" : "outline" })}>
+            {script.productId ? "Store page" : "View product"}
+          </a>}
           {script.transcript.isTruncated && <span className="text-sm text-amber-700 dark:text-amber-300">Transcript truncated</span>}
         </div>
         {script.transcript.status === "completed" && <div className="rounded-xl bg-slate-950 p-3 text-slate-100">
@@ -110,7 +159,7 @@ export function ScriptDrawer({ id, workspaceId, onClose, onCuration }: {
             adId={script.adId}
             variant="full-tab"
             currentTime={time}
-            onSeek={script.videoUrl ? (seconds) => {
+            onSeek={playback.src ? (seconds) => {
               if (player.current) player.current.currentTime = seconds;
               setTime(seconds);
             } : undefined}
