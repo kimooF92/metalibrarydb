@@ -184,5 +184,24 @@ test("executeTranscriptionOnInstaBox retries on 502 cold-start response and reco
   }
 });
 
+test("InstaBox cooldown returns the retry delay without making a second request", async (context) => {
+  const fetchMock = context.mock.method(globalThis, "fetch", async () => new Response(
+    JSON.stringify({ error: { code: "machine_cooldown" } }),
+    { status: 409, headers: { "Retry-After": "621" } },
+  ));
+  const { executeTranscriptionOnInstaBox } = await import("./transcription-pipeline");
+  const result = await executeTranscriptionOnInstaBox({
+    adId: "ad-123",
+    mediaUrl: "https://video.xx.fbcdn.net/test.mp4",
+    mediaHash: "hash123",
+  });
+  assert.equal(result.success, false);
+  if (result.success) return;
+  assert.equal(result.retryAfterSeconds, 621);
+  assert.equal(result.deferred, true);
+  assert.equal(result.statusCode, 409);
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 
 

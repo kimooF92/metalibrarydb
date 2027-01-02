@@ -1,94 +1,35 @@
-import { and, desc, eq, exists, gte, inArray, not, or, sql, type SQLWrapper } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { db, type DB } from "@/db";
-import { ads, adObservations, adScripts, adTranscripts, scrapedProducts, scriptTranscriptionAdmissions, trackedPages } from "@/db/schema";
+import { ads, adObservations, adScripts, adTranscripts, productTranscriptionQueue, scrapedProducts, scriptTranscriptionAdmissions, trackedPages, workspaces } from "@/db/schema";
 import { observedInWorkspace } from "@/lib/ad-workspace-access";
+import { getCached } from "@/lib/cache-service";
+import { discoverTranscriptionProducts } from "@/lib/product-transcription-discovery";
+import { recoverProductTranscriptionMedia } from "@/lib/product-transcription-media";
 import { isPublicQStashCallbackUrl, isQStashConfigured } from "@/lib/qstash";
 import { registerCompletedScript } from "@/lib/script-registration";
-import { refreshScriptMetrics, scriptMetrics, workspaceAdMetrics } from "@/lib/script-metrics";
-import { isScriptPilotWorkspace, pilotVideoUrl, qualifiesForScriptPilot, scriptVideoIdentity } from "@/lib/script-pilot-policy";
-import { enqueueAdTranscription, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
-import { FRESH_WINNER_DEFAULTS } from "@/lib/fresh-winner-defaults";
+import { refreshScriptMetrics } from "@/lib/script-metrics";
+import { getScriptPilotWorkspaceId, isScriptPilotWorkspace, pilotVideoUrl, scriptVideoIdentity } from "@/lib/script-pilot-policy";
+import { enqueueAdTranscription, INSTABOX_COOLDOWN_KEY, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
 
 type Scope = { scanId: string } | { productId: string };
-const admissions = scriptTranscriptionAdmissions;
-const model = TRANSCRIPTION_MODEL_VERSION;
-
-function hasProductScript(workspaceId: string, productId: SQLWrapper) {
-  const scriptedAd = alias(ads, "scripted_ad");
-  return exists(db.select({ one: sql`1` }).from(scriptedAd)
-    .innerJoin(adScripts, and(eq(adScripts.adId, scriptedAd.id), eq(adScripts.workspaceId, workspaceId)))
-    .where(and(eq(scriptedAd.productId, productId), observedInWorkspace(scriptedAd.id, workspaceId))));
-}
-
-async function unrepresentedWinnerProducts(workspaceId: string, productIds: string[]) {
-  if (!productIds.length) return new Set<string>();
-  const latest = db.select({
-    active: adObservations.isActive,
-    copies: adObservations.duplicationCount,
-  }).from(adObservations)
-    .innerJoin(trackedPages, eq(trackedPages.id, adObservations.trackedPageId))
-    .where(and(eq(adObservations.adId, ads.id), eq(trackedPages.workspaceId, workspaceId)))
-    .orderBy(desc(adObservations.observedAt), desc(adObservations.id)).limit(1).as("latest_product_ad_observation");
-  const cutoff = new Date(Date.now() - FRESH_WINNER_DEFAULTS.windowDays * 86_400_000);
-  const winners = db.select({ id: ads.productId }).from(ads)
-    .innerJoinLateral(latest, sql`true`)
-    .where(and(
-      inArray(ads.productId, productIds), sql`${ads.isArchived} is not true`,
-      eq(latest.active, true),
-    ))
-    .groupBy(ads.productId)
-    .having(sql`sum(${latest.copies}) >= ${FRESH_WINNER_DEFAULTS.minCopies}
-      and max(coalesce(${ads.startedRunningOn}, ${ads.firstSeenAt})) >= ${cutoff.toISOString()}::timestamptz`)
-    .as("fresh_products");
-  const rows = await db.select({ id: winners.id }).from(winners)
-    .where(not(hasProductScript(workspaceId, winners.id)));
-  return new Set(rows.flatMap(({ id }) => id ? [id] : []));
-}
-
-async function pilotCandidates(workspaceId: string, scope: Scope) {
-  const recent = sql`now() - interval '30 days'`;
-  const match = "scanId" in scope ? inArray(ads.id, db.select({ id: adObservations.adId }).from(adObservations)
-    .innerJoin(trackedPages, eq(trackedPages.id, adObservations.trackedPageId))
-    .where(and(eq(adObservations.creativeScanId, scope.scanId), eq(trackedPages.workspaceId, workspaceId)))) : and(
-    eq(ads.productId, scope.productId), eq(scrapedProducts.isFavorite, true),
-    gte(ads.lastSeenAt, recent), observedInWorkspace(ads.id, workspaceId),
-  );
-
-  const candidates = await db.select({
-    adId: ads.id, mediaUrls: ads.mediaUrls, mediaHash: ads.mediaHash,
-    productId: scrapedProducts.id, isFavorite: scrapedProducts.isFavorite,
-  }).from(ads).leftJoin(scrapedProducts, and(eq(ads.productId, scrapedProducts.id), eq(scrapedProducts.workspaceId, workspaceId)))
-    .where(and(
-      eq(ads.mediaType, "video"), sql`${ads.isArchived} is not true`,
-      match,
-    )).orderBy(desc(ads.lastSeenAt), desc(ads.id)).limit(50);
-  if (!candidates.length) return [];
-  const [observations, winnerProducts] = await Promise.all([
-    workspaceAdMetrics(workspaceId, candidates.map((row) => row.adId)),
-    unrepresentedWinnerProducts(workspaceId, [...new Set(candidates.flatMap(({ productId }) => productId ? [productId] : []))]),
-  ]);
-  const metricsByAd = new Map(observations.filter((row) => row.isActive && !row.isArchived)
-    .map((row) => [row.adId, scriptMetrics(row)]));
-  return candidates.flatMap((row) => {
-    const metrics = metricsByAd.get(row.adId);
-    const mediaUrl = pilotVideoUrl(row.mediaUrls);
-    if (!metrics || !mediaUrl) return [];
-    const qualifiesIndependently = qualifiesForScriptPilot(metrics, row.isFavorite === true);
-    const representsWinner = row.productId !== null && winnerProducts.has(row.productId);
-    if (!qualifiesIndependently && !representsWinner) return [];
-    return [{
-      adId: row.adId, mediaUrl, mediaHash: scriptVideoIdentity(row.adId, mediaUrl, row.mediaHash),
-      productId: row.productId, representsWinner, qualifiesIndependently,
-      copies: metrics.copies, score: metrics.winnerScore,
-    }];
-  }).sort((a, b) => Number(b.representsWinner) - Number(a.representsWinner)
-    || (a.representsWinner && b.representsWinner ? b.copies - a.copies : 0)
-    || b.score - a.score);
-}
-
-type Candidate = Awaited<ReturnType<typeof pilotCandidates>>[number];
 type PilotTransaction = Parameters<Parameters<DB["transaction"]>[0]>[0];
+const admissions = scriptTranscriptionAdmissions;
+const products = productTranscriptionQueue;
+const model = TRANSCRIPTION_MODEL_VERSION;
+const AD_PAGE_SIZE = 40;
+const DAILY_PRODUCT_TARGET = 10;
+const dayStart = sql`date_trunc('day', now() at time zone 'Africa/Tunis') at time zone 'Africa/Tunis'`;
+
+function transcriptionReady() {
+  return isQStashConfigured() && isPublicQStashCallbackUrl()
+    && Boolean(process.env.QSTASH_CURRENT_SIGNING_KEY && process.env.QSTASH_NEXT_SIGNING_KEY
+      && process.env.INSTABOX_TRANSCRIPTION_URL && process.env.INSTABOX_TRANSCRIPTION_KEY);
+}
+
+function dailyAttemptLimit() {
+  const limit = Number(process.env.SCRIPT_AUTO_TRANSCRIBE_DAILY_ATTEMPTS);
+  return Number.isInteger(limit) && limit > 0 ? Math.min(limit, 250) : 120;
+}
 
 async function copyPilotResult(tx: PilotTransaction, workspaceId: string, mediaHash: string, adIds: string[]) {
   if (!adIds.length || !mediaHash.startsWith("video_sha256_")) return [];
@@ -135,104 +76,188 @@ export async function finishScriptPilotAdmission(admissionId: string, workspaceI
   }
 }
 
-async function admitCandidate(workspaceId: string, candidate: Candidate, candidates: Candidate[]) {
-  const { adId, mediaHash } = candidate;
-  const mediaKey = `${model}:auto-language:${mediaHash}`;
-  const verified = mediaHash.startsWith("video_sha256_");
+type Product = Pick<typeof products.$inferSelect,
+  "productId" | "workspaceId" | "afterAdId" | "hasVideo" | "hasUnfinishedVideo" | "latestTranscriptAt">;
+type Outcome =
+  | { kind: "admitted"; workspaceId: string; transcriptId: string; admissionId: string; adId: string; mediaUrl: string; mediaHash: string }
+  | { kind: "reused"; workspaceId: string; rows: { id: string; ad_id: string; status: string }[] }
+  | { kind: "advanced" | "idle" | "busy" | "budget" };
+
+async function advanceProduct(tx: PilotTransaction, product: Product): Promise<Outcome> {
+  const { workspaceId, productId } = product;
+  const videos = await tx.select({ id: ads.id, mediaUrls: ads.mediaUrls, mediaHash: ads.mediaHash })
+    .from(ads).where(and(eq(ads.productId, productId), eq(ads.mediaType, "video"),
+      observedInWorkspace(ads.id, workspaceId), product.afterAdId ? gt(ads.id, product.afterAdId) : undefined))
+    .orderBy(asc(ads.id)).limit(AD_PAGE_SIZE);
+  const rows = videos.length ? await tx.select({
+    id: adTranscripts.id, adId: adTranscripts.adId, mediaHash: adTranscripts.mediaHash,
+    status: adTranscripts.status, attempts: adTranscripts.attemptCount, updatedAt: adTranscripts.updatedAt,
+    errorCode: adTranscripts.errorCode,
+  }).from(adTranscripts).where(and(eq(adTranscripts.modelVersion, model),
+    inArray(adTranscripts.adId, videos.map(({ id }) => id)))) : [];
+  const transcriptsByAd = Map.groupBy(rows, (row) => row.adId);
+  let afterAdId = product.afterAdId;
+  let hasUnfinishedVideo = product.hasUnfinishedVideo;
+  let latestTranscriptAt = product.latestTranscriptAt;
+  for (const video of videos) {
+    const mediaUrl = pilotVideoUrl(video.mediaUrls);
+    const mediaHash = mediaUrl ? scriptVideoIdentity(video.id, mediaUrl, video.mediaHash) : null;
+    const revisions = transcriptsByAd.get(video.id) ?? [];
+    const revision = revisions.find((row) => row.mediaHash === mediaHash);
+    const legacyHash = video.mediaHash || `hash_${video.id.slice(0, 8)}`;
+    const done = revisions.find((row) => (row.status === "completed" || row.status === "no_speech")
+      && (row.mediaHash === mediaHash || row.mediaHash === legacyHash ||
+        (!mediaUrl && (row.mediaHash === `ad_${video.id}` || row.mediaHash === `video_sha256_${video.mediaHash}`))));
+    if (done) {
+      afterAdId = video.id;
+      if (!latestTranscriptAt || done.updatedAt > latestTranscriptAt) latestTranscriptAt = done.updatedAt;
+      continue;
+    }
+
+    const hasRecentJob = revisions.some((row) => ["pending", "processing"].includes(row.status)
+      && Date.now() - row.updatedAt.getTime() < 15 * 60_000);
+    const retryable = revision?.errorCode === "AUTO_DEFERRED" || revision?.errorCode === "AUTO_EXPIRED"
+      || revision?.errorCode === "AUTO_EXECUTION" || /^INSTABOX_(?:ERR_|HTTP_)(?:408|425|429|5\d\d)$/.test(revision?.errorCode ?? "");
+    const retryWait = 60_000 * 2 ** Math.min(revision?.attempts ?? 0, 3);
+    const failedAndWaiting = revision?.status === "failed"
+      && (!retryable || revision.attempts >= 3 || Date.now() - revision.updatedAt.getTime() < retryWait);
+    if (!mediaUrl || !mediaHash || hasRecentJob) {
+      hasUnfinishedVideo = true;
+      afterAdId = video.id;
+      continue;
+    }
+
+    const reused = await copyPilotResult(tx, workspaceId, mediaHash, [video.id]);
+    if (reused.length) {
+      await tx.update(products).set({ afterAdId: video.id, hasVideo: true, hasUnfinishedVideo, latestTranscriptAt: new Date() })
+        .where(eq(products.productId, productId));
+      return { kind: "reused", workspaceId, rows: [...reused] };
+    }
+    if (failedAndWaiting) {
+      hasUnfinishedVideo = true;
+      afterAdId = video.id;
+      continue;
+    }
+
+    const [job] = await tx.insert(adTranscripts)
+      .values({ adId: video.id, mediaHash, modelVersion: model, status: "pending", attemptCount: 1 })
+      .onConflictDoUpdate({
+        target: [adTranscripts.adId, adTranscripts.mediaHash, adTranscripts.modelVersion],
+        set: { status: "pending", errorCode: null, errorMessage: null, updatedAt: new Date(),
+          attemptCount: sql`${adTranscripts.attemptCount} + 1` },
+        setWhere: sql`${adTranscripts.status} = 'failed' or
+          (${adTranscripts.status} in ('pending', 'processing') and ${adTranscripts.updatedAt} < now() - interval '15 minutes')`,
+      }).returning({ id: adTranscripts.id });
+    if (!job) return { kind: "busy" };
+
+    const [admission] = await tx.insert(admissions).values({
+      workspaceId, mediaKey: `${model}:auto-language:${mediaHash}`, transcriptId: job.id,
+    }).returning({ id: admissions.id });
+    // Revisit this ad after delivery. A product is only completed after a full pass.
+    await tx.update(products).set({ afterAdId, hasVideo: true, hasUnfinishedVideo, latestTranscriptAt }).where(eq(products.productId, productId));
+    return { kind: "admitted", workspaceId, transcriptId: job.id, admissionId: admission.id, adId: video.id, mediaUrl, mediaHash };
+  }
+
+  const hasVideo = product.hasVideo || videos.length > 0;
+  if (videos.length === AD_PAGE_SIZE) {
+    await tx.update(products).set({ afterAdId, hasVideo, hasUnfinishedVideo, latestTranscriptAt }).where(eq(products.productId, productId));
+  } else {
+    const complete = hasVideo && !hasUnfinishedVideo;
+    await tx.update(products).set({
+      afterAdId: null, hasVideo: false, hasUnfinishedVideo: false, latestTranscriptAt: null,
+      firstCompletedAt: complete && latestTranscriptAt
+        ? sql`coalesce(${products.firstCompletedAt}, ${latestTranscriptAt.toISOString()}::timestamptz)` : undefined,
+      nextCheckAt: complete || !hasVideo ? sql`now() + interval '24 hours'` : sql`now() + interval '1 hour'`,
+    }).where(eq(products.productId, productId));
+  }
+  return { kind: "advanced" };
+}
+
+async function claimNext(workspaceId: string | undefined): Promise<Outcome> {
   return db.transaction(async (tx) => {
-    // Serialize budget, reuse and queue admission across processes and scan triggers.
-    await tx.execute(sql`select pg_advisory_xact_lock(718452401)`);
+    const [lock] = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(718452401) as acquired`);
+    if (!lock.acquired) return { kind: "busy" };
     await tx.execute(sql`
       with expired as (
         update script_transcription_admissions set status = 'expired'
-        where ((status = 'queued' and admitted_at < now() - interval '15 minutes')
-          or (status = 'running' and started_at < now() - interval '5 minutes'))
+        where (status = 'queued' and admitted_at < now() - interval '15 minutes')
+          or (status = 'running' and started_at < now() - interval '5 minutes')
         returning transcript_id
       )
       update ad_transcripts set status = 'failed', error_code = 'AUTO_EXPIRED', updated_at = now()
       where id in (select transcript_id from expired) and status in ('pending', 'processing')
     `);
-    const [own] = await tx.select({ id: adTranscripts.id, status: adTranscripts.status })
-      .from(adTranscripts).where(and(
-        eq(adTranscripts.adId, adId), eq(adTranscripts.modelVersion, model),
-        or(eq(adTranscripts.mediaHash, mediaHash), verified
-          ? eq(adTranscripts.mediaHash, mediaHash.slice("video_sha256_".length))
-          : sql`${adTranscripts.mediaHash} not like 'video_sha256_%'`),
-        or(inArray(adTranscripts.status, ["completed", "no_speech"]),
-          and(eq(adTranscripts.status, "processing"), gte(adTranscripts.updatedAt, sql`now() - interval '15 minutes'`))),
-      )).orderBy(desc(adTranscripts.updatedAt), desc(adTranscripts.id)).limit(1);
-    if (own) return { kind: "existing" as const, ...own };
-
-    const [reused] = await copyPilotResult(tx, workspaceId, mediaHash, [adId]);
-    if (reused) return { kind: "reused" as const, ...reused };
-
-    if (!candidate.qualifiesIndependently && candidate.productId) {
-      const [coverage] = await tx.select({ id: scrapedProducts.id }).from(scrapedProducts)
-        .where(and(eq(scrapedProducts.id, candidate.productId), eq(scrapedProducts.workspaceId, workspaceId),
-          hasProductScript(workspaceId, scrapedProducts.id))).limit(1);
-      if (coverage) return { kind: "represented" as const };
-    }
-
-    const [active] = await tx.select({ id: admissions.id, mediaKey: admissions.mediaKey }).from(admissions)
+    const [active] = await tx.select({ id: admissions.id }).from(admissions)
       .where(inArray(admissions.status, ["queued", "running"])).limit(1);
-    if (active) {
-      if (active.mediaKey !== mediaKey) return { kind: "busy" as const };
-      await tx.update(admissions).set({
-        waitingAdIds: sql`array_append(${admissions.waitingAdIds}, ${adId}::uuid)`,
-      }).where(and(eq(admissions.id, active.id), eq(admissions.workspaceId, workspaceId),
-        sql`cardinality(${admissions.waitingAdIds}) < 25 and not (${adId}::uuid = any(${admissions.waitingAdIds}))`));
-      return { kind: "duplicate_in_flight" as const };
-    }
+    if (active) return { kind: "busy" };
 
     const [budget] = await tx.select({ used: sql<number>`count(*)::int` }).from(admissions)
-      .where(and(eq(admissions.workspaceId, workspaceId), gte(admissions.admittedAt,
-        sql`date_trunc('day', now() at time zone 'UTC') at time zone 'UTC'`)));
-    if (budget.used >= 10) return { kind: "daily_cap" as const };
-
-    const [job] = await tx.insert(adTranscripts).values({ adId, mediaHash, modelVersion: model, status: "pending" })
-      .onConflictDoUpdate({
-        target: [adTranscripts.adId, adTranscripts.mediaHash, adTranscripts.modelVersion],
-        set: { status: "pending", errorCode: null, errorMessage: null, updatedAt: new Date() },
-        setWhere: inArray(adTranscripts.status, ["failed", "pending"]),
-      }).returning({ id: adTranscripts.id });
-    if (!job) return { kind: "busy" as const };
-    const waitingAdIds = candidates.filter((row) => row.mediaHash === mediaHash && row.adId !== adId)
-      .slice(0, 25).map((row) => row.adId);
-    const [admission] = await tx.insert(admissions).values({ workspaceId, mediaKey, transcriptId: job.id, waitingAdIds })
-      .returning({ id: admissions.id });
-    return { kind: "admitted" as const, admissionId: admission.id, transcriptId: job.id };
+      .where(sql`${admissions.admittedAt} >= ${dayStart}`);
+    if (budget.used >= dailyAttemptLimit()) return { kind: "budget" };
+    const workspaceFilter = workspaceId ? eq(products.workspaceId, workspaceId) : undefined;
+    const [coverage] = await tx.select({ completed: sql<number>`count(*)::int` }).from(products)
+      .where(and(workspaceFilter, sql`${products.firstCompletedAt} >= ${dayStart}`));
+    // Spend every fifth dispatch on the oldest work even while pursuing the daily product target.
+    const preferShortProducts = coverage.completed < DAILY_PRODUCT_TARGET && budget.used % 5 !== 4;
+    const [product] = await tx.select({
+      productId: products.productId, workspaceId: products.workspaceId, afterAdId: products.afterAdId,
+      hasVideo: products.hasVideo, hasUnfinishedVideo: products.hasUnfinishedVideo,
+      latestTranscriptAt: products.latestTranscriptAt,
+    }).from(products).innerJoin(scrapedProducts, and(eq(scrapedProducts.id, products.productId),
+      eq(scrapedProducts.workspaceId, products.workspaceId)))
+      .where(and(workspaceFilter, lte(products.nextCheckAt, sql`now()`)))
+      .orderBy(preferShortProducts ? asc(products.videoCount) : asc(products.nextCheckAt),
+        asc(products.nextCheckAt), asc(products.productId)).limit(1).for("update", { of: products });
+    return product ? advanceProduct(tx, product) : { kind: "idle" };
   });
 }
 
-export async function runScriptPilot(workspaceId: string | null | undefined, scope: Scope) {
-  if (!workspaceId || !isScriptPilotWorkspace(workspaceId) || !isQStashConfigured() || !isPublicQStashCallbackUrl()
-    || !process.env.QSTASH_CURRENT_SIGNING_KEY || !process.env.QSTASH_NEXT_SIGNING_KEY) return;
-  try {
-    const candidates = await pilotCandidates(workspaceId, scope);
-    // One provider admission per trigger. Bound repeated reuse checks on large scans.
-    for (const candidate of candidates.slice(0, 10)) {
-      const result = await admitCandidate(workspaceId, candidate, candidates);
-      if (result.kind === "represented") continue;
-      if (result.kind === "existing" || result.kind === "reused") {
-        if (result.status === "completed") await registerCompletedScript(workspaceId, candidate.adId, result.id);
-        if (result.kind === "reused") console.info("[Script Pilot] Reused transcript", { workspaceId, adId: candidate.adId });
-        continue;
+export async function drainProductTranscriptionQueue() {
+  if (process.env.SCRIPT_AUTO_TRANSCRIBE_ENABLED === "false" || !transcriptionReady()) return "disabled";
+  const cooldownUntil = await getCached<number>(INSTABOX_COOLDOWN_KEY);
+  if (cooldownUntil && cooldownUntil > Date.now()) return "cooldown";
+  for (let page = 0; page < 8; page++) {
+    const result = await claimNext(getScriptPilotWorkspaceId());
+    if (result.kind === "advanced") continue;
+    if (result.kind === "reused") {
+      for (const row of result.rows) {
+        if (row.status === "completed") await registerCompletedScript(result.workspaceId, row.ad_id, row.id);
       }
-      if (result.kind === "admitted") {
-        const queued = await enqueueAdTranscription({
-          adId: candidate.adId, mediaUrl: candidate.mediaUrl, mediaHash: candidate.mediaHash,
-          workspaceId, transcriptId: result.transcriptId, admissionId: result.admissionId,
-        });
-        // A publish error may be ambiguous. Keep the admission until delivery or expiry.
-        console.info("[Script Pilot] Dispatch", { workspaceId, adId: candidate.adId, admissionId: result.admissionId, queued: queued.success });
-      } else {
-        console.info("[Script Pilot] Candidate deferred", { workspaceId, adId: candidate.adId, reason: result.kind });
-        if (result.kind === "duplicate_in_flight") continue;
-      }
-      break;
+      continue;
     }
+    if (result.kind === "admitted") {
+      const delivery = await enqueueAdTranscription({
+        workspaceId: result.workspaceId, adId: result.adId, mediaUrl: result.mediaUrl, mediaHash: result.mediaHash,
+        transcriptId: result.transcriptId, admissionId: result.admissionId,
+      });
+      // Delivery may have been accepted even if the response was lost. Recovery expires unclaimed jobs.
+      return delivery.success ? "queued" : "publish_unconfirmed";
+    }
+    return result.kind;
+  }
+  return "more_pending";
+}
+
+export async function runProductTranscriptionSchedule() {
+  const workspaceId = getScriptPilotWorkspaceId();
+  if (process.env.SCRIPT_AUTO_TRANSCRIBE_ENABLED === "false" || !transcriptionReady()) return { status: "disabled" };
+  const scopes = await db.select({ id: workspaces.id }).from(workspaces)
+    .where(workspaceId ? eq(workspaces.id, workspaceId) : undefined);
+  for (const scope of scopes) await discoverTranscriptionProducts(scope.id);
+  const status = await drainProductTranscriptionQueue();
+  const mediaRecovery = await recoverProductTranscriptionMedia(workspaceId).catch(() => "unavailable");
+  const [coverage] = await db.select({ completedToday: sql<number>`count(*)::int` }).from(products)
+    .where(and(workspaceId ? eq(products.workspaceId, workspaceId) : undefined, sql`${products.firstCompletedAt} >= ${dayStart}`));
+  return { status, mediaRecovery, completedToday: coverage.completedToday, target: DAILY_PRODUCT_TARGET };
+}
+
+export async function runScriptPilot(workspaceId: string | null | undefined, scope: Scope) {
+  if (!workspaceId || !isScriptPilotWorkspace(workspaceId) || !transcriptionReady()) return;
+  try {
+    await discoverTranscriptionProducts(workspaceId, scope);
+    await drainProductTranscriptionQueue();
   } catch (error) {
-    console.error("[Script Pilot] Evaluation failed", error);
+    console.error("[Product Transcription] Discovery or dispatch failed", error);
   }
 }
 
@@ -245,8 +270,8 @@ export async function processScriptScan(workspaceId: string | null | undefined, 
       .where(and(eq(adObservations.creativeScanId, scanId), eq(trackedPages.workspaceId, workspaceId)))
       .limit(500);
     await refreshScriptMetrics(workspaceId, rows.map(({ adId }) => adId));
-    if (reconciled) await runScriptPilot(workspaceId, { scanId });
   } catch (error) {
     console.error("[Script Library] Scan refresh failed", scanId, error);
   }
+  if (reconciled) await runScriptPilot(workspaceId, { scanId });
 }

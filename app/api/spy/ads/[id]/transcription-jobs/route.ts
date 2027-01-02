@@ -8,7 +8,7 @@ import { getActiveWorkspace } from "@/lib/workspace-server";
 import { getCached, setCached, acquireLockDetailed, forceReleaseLock } from "@/lib/cache-service";
 import { isGenuineVideoUrl } from "@/lib/fb-cdn";
 import { isQStashConfigured } from "@/lib/qstash";
-import { enqueueAdTranscription, executeTranscriptionOnInstaBox, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
+import { enqueueAdTranscription, runSerializedInstaBoxTranscription, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
 import { canAccessObservedAd } from "@/lib/ad-workspace-access";
 import { registerCompletedScript } from "@/lib/script-registration";
 import { scriptVideoIdentity } from "@/lib/script-pilot-policy";
@@ -239,7 +239,7 @@ export async function POST(
 
   // 6. Direct execution fallback (when QStash is unconfigured or during offline dev)
   try {
-    const res = await executeTranscriptionOnInstaBox({ adId, mediaUrl: videoUrl, mediaHash });
+    const res = await runSerializedInstaBoxTranscription({ adId, mediaUrl: videoUrl, mediaHash });
     if (res.success) {
       const d = res.data;
       const [updatedRecord] = await db

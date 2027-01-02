@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import { getQstashClient, getAppBaseUrl, getDeduplicationId } from "./qstash";
+import { acquireLockDetailed, getCached, releaseLock, setCached } from "./cache-service";
+
+export const INSTABOX_COOLDOWN_KEY = "transcription:instabox:cooldown";
+const INSTABOX_LOCK_KEY = "lock:transcription:instabox";
 
 export const ALLOWED_STORAGE_HOSTS = new Set([
   "fbcdn.net",
@@ -119,6 +123,7 @@ export async function enqueueAdTranscription(
       body: payload,
       deduplicationId,
       retries: payload.admissionId ? 0 : 2,
+      flowControl: { key: "instabox-transcription", parallelism: 1 },
       headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
 
@@ -150,6 +155,39 @@ export interface ExecuteTranscriptionOptions {
   initialBackoffMs?: number;
 }
 
+type TranscriptionResult = { success: true; data: InstaBoxTranscriptionResult }
+  | { success: false; error: string; statusCode?: number; retryAfterSeconds?: number; deferred?: boolean };
+
+function getProviderRetryDelay(response: Response, errorBody: string) {
+  const cooldown = response.status === 409 && errorBody.includes("machine_cooldown");
+  if (!cooldown && ![429, 502, 503, 504].includes(response.status)) return undefined;
+  const header = response.headers.get("retry-after");
+  const delay = header && /^\d+$/.test(header) ? Number(header)
+    : header ? Math.ceil((Date.parse(header) - Date.now()) / 1000) : NaN;
+  return delay > 0 && Number.isFinite(delay) ? delay : cooldown ? 20 * 60 : 60;
+}
+
+export async function runSerializedInstaBoxTranscription(payload: EnqueueTranscriptionPayload): Promise<TranscriptionResult> {
+  const lock = await acquireLockDetailed(INSTABOX_LOCK_KEY, 115);
+  if (!lock.acquired) {
+    return { success: false, error: "InstaBox worker is busy or unavailable", statusCode: 503, deferred: true };
+  }
+  try {
+    const cooldownUntil = await getCached<number>(INSTABOX_COOLDOWN_KEY);
+    if (cooldownUntil && cooldownUntil > Date.now()) {
+      return { success: false, error: "InstaBox is cooling down", statusCode: 503,
+        retryAfterSeconds: Math.ceil((cooldownUntil - Date.now()) / 1000), deferred: true };
+    }
+    const result = await executeTranscriptionOnInstaBox(payload, { maxRetries: 1 });
+    if (!result.success && result.retryAfterSeconds) {
+      await setCached(INSTABOX_COOLDOWN_KEY, Date.now() + result.retryAfterSeconds * 1000, result.retryAfterSeconds);
+    }
+    return result;
+  } finally {
+    await releaseLock(INSTABOX_LOCK_KEY, lock.token);
+  }
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -159,7 +197,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function executeTranscriptionOnInstaBox(
   payload: EnqueueTranscriptionPayload,
   options?: ExecuteTranscriptionOptions
-): Promise<{ success: true; data: InstaBoxTranscriptionResult } | { success: false; error: string; statusCode?: number }> {
+): Promise<TranscriptionResult> {
   const instaboxUrl = process.env.INSTABOX_TRANSCRIPTION_URL?.replace(/\/$/, "");
   const apiKey = process.env.INSTABOX_TRANSCRIPTION_KEY;
 
@@ -203,8 +241,9 @@ export async function executeTranscriptionOnInstaBox(
       const errText = await res.text().catch(() => "");
       lastStatusCode = res.status;
       lastError = `InstaBox responded with HTTP ${res.status}: ${errText.slice(0, 300)}`;
+      const retryAfterSeconds = getProviderRetryDelay(res, errText);
 
-      if (retryableStatuses.has(res.status) && attempt < maxRetries) {
+      if (retryableStatuses.has(res.status) && !res.headers.has("retry-after") && attempt < maxRetries) {
         const backoff = initialBackoffMs * attempt;
         console.warn(`[InstaBox Client] Cold-start HTTP ${res.status} on attempt ${attempt}/${maxRetries}. MicroVM waking up. Retrying in ${backoff}ms...`);
         // Lightweight probe to help wake the microVM in background
@@ -213,7 +252,8 @@ export async function executeTranscriptionOnInstaBox(
         continue;
       }
 
-      return { success: false, error: lastError, statusCode: lastStatusCode };
+      return { success: false, error: lastError, statusCode: lastStatusCode, retryAfterSeconds,
+        deferred: res.status === 429 || (res.status === 409 && retryAfterSeconds !== undefined) };
     } catch (error: any) {
       const errMsg = error?.message || String(error);
       const isAbortOrTimeout = error?.name === "AbortError" || error?.name === "TimeoutError";
@@ -244,5 +284,6 @@ export async function executeTranscriptionOnInstaBox(
     }
   }
 
-  return { success: false, error: lastError || "InstaBox transcription failed after retries", statusCode: lastStatusCode };
+  return { success: false, error: lastError || "InstaBox transcription failed after retries", statusCode: lastStatusCode,
+    retryAfterSeconds: lastStatusCode === 502 ? 60 : undefined };
 }

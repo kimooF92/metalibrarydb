@@ -2,7 +2,7 @@ import { and, eq, exists, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "@/db";
 import { ads, adObservations, trackedPages } from "@/db/schema";
 
-export function observedInWorkspace(adId: SQLWrapper, workspaceId: string) {
+export function observedInWorkspace(adId: SQLWrapper, workspaceId: string | SQLWrapper) {
   return exists(db.select({ one: sql`1` }).from(adObservations)
     .innerJoin(trackedPages, eq(trackedPages.id, adObservations.trackedPageId))
     .where(and(eq(adObservations.adId, adId), eq(trackedPages.workspaceId, workspaceId))));

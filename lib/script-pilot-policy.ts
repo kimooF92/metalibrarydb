@@ -1,8 +1,14 @@
-import { isGenuineVideoUrl } from "@/lib/fb-cdn";
+import { isFbCdnUrlExpired, isGenuineVideoUrl, isPermanentMediaUrl } from "@/lib/fb-cdn";
 import { isAllowedMediaHost } from "@/lib/transcription-pipeline";
 
+export function getScriptPilotWorkspaceId() {
+  return process.env.SCRIPT_AUTO_TRANSCRIBE_WORKSPACE_ID?.trim() || undefined;
+}
+
 export function isScriptPilotWorkspace(workspaceId: string | null | undefined) {
-  return Boolean(workspaceId && workspaceId === process.env.SCRIPT_AUTO_TRANSCRIBE_WORKSPACE_ID?.trim());
+  const selectedWorkspace = getScriptPilotWorkspaceId();
+  return process.env.SCRIPT_AUTO_TRANSCRIBE_ENABLED !== "false"
+    && Boolean(workspaceId && (!selectedWorkspace || workspaceId === selectedWorkspace));
 }
 
 export function scriptVideoIdentity(adId: string, mediaUrl: string, storedHash: string | null) {
@@ -17,9 +23,6 @@ export function scriptVideoIdentity(adId: string, mediaUrl: string, storedHash: 
 }
 
 export function pilotVideoUrl(urls: string[] | null) {
-  return urls?.find((url) => isGenuineVideoUrl(url) && isAllowedMediaHost(url));
-}
-
-export function qualifiesForScriptPilot(metrics: { winnerTier: string; copies: number; isBreakout: boolean }, isFavorite: boolean) {
-  return metrics.winnerTier === "super" || metrics.winnerTier === "high" || metrics.copies >= 2 || metrics.isBreakout || isFavorite;
+  const usable = urls?.filter((url) => isGenuineVideoUrl(url) && isAllowedMediaHost(url) && !isFbCdnUrlExpired(url));
+  return usable?.find(isPermanentMediaUrl) ?? usable?.[0];
 }

@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 
-import { getQstashClient, getAppBaseUrl, isQStashConfigured } from "../lib/qstash";
+import { getQstashClient, getAppBaseUrl, isQStashConfigured, isPublicQStashCallbackUrl } from "../lib/qstash";
 
 async function main() {
   console.log("==================================================");
@@ -40,6 +40,23 @@ async function main() {
     const forceSync = args.includes("--sync") || args.includes("--force");
     if (args.includes("--list-only")) {
       process.exit(0);
+    }
+
+    if (!isPublicQStashCallbackUrl(appUrl)) {
+      throw new Error("Set NEXT_PUBLIC_APP_URL to the public deployment before registering schedules.");
+    }
+
+    if (args.includes("--product-transcription-only")) {
+      const destination = `${appUrl}/api/qstash/product-transcription`;
+      const existing = existingSchedules.find((schedule) => schedule.destination === destination);
+      const scheduleId = await client.schedules.create({
+        scheduleId: existing?.scheduleId ?? "product-transcription",
+        destination,
+        cron: "*/15 * * * *",
+        retries: 0,
+      });
+      console.log("Product transcription schedule configured", scheduleId);
+      return;
     }
 
     const cronSecret = process.env.CRON_SECRET || process.env.API_SECRET;

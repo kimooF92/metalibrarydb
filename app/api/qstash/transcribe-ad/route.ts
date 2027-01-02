@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySignatureAppRouter } from "@upstash/qstash/nextjs";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { adTranscripts, scriptTranscriptionAdmissions } from "@/db/schema";
@@ -9,8 +9,8 @@ import { validateAdminRole } from "@/lib/api-guard";
 import { setCached, forceReleaseLock } from "@/lib/cache-service";
 import { registerCompletedScript } from "@/lib/script-registration";
 import { isScriptPilotWorkspace } from "@/lib/script-pilot-policy";
-import { finishScriptPilotAdmission } from "@/lib/script-pilot";
-import { executeTranscriptionOnInstaBox, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
+import { drainProductTranscriptionQueue, finishScriptPilotAdmission } from "@/lib/script-pilot";
+import { runSerializedInstaBoxTranscription, TRANSCRIPTION_MODEL_VERSION } from "@/lib/transcription-pipeline";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -74,19 +74,24 @@ export async function handleTranscribeTask(req: Request | NextRequest) {
       return NextResponse.json({ status: finalStatus });
     }
 
-    const result = await executeTranscriptionOnInstaBox(body, { maxRetries: 1 });
+    const result = await runSerializedInstaBoxTranscription(body);
     if (!result.success) {
       const retries = Number(req.headers.get("upstash-retried") ?? req.headers.get("x-upstash-retried") ?? 0);
-      const retryable = [502, 503, 504].includes(result.statusCode ?? 500);
+      const retryable = result.deferred || [502, 503, 504].includes(result.statusCode ?? 500);
       if (!auto && retryable && retries < 2) {
-        return NextResponse.json({ error: result.error, willRetry: true }, { status: result.statusCode || 502 });
+        return NextResponse.json({ error: result.error, willRetry: true }, { status: 503 });
       }
       await db.update(adTranscripts).set({
         status: "failed",
-        errorCode: `INSTABOX_ERR_${result.statusCode || 500}`,
-        errorMessage: result.error,
+        errorCode: auto && result.deferred ? "AUTO_DEFERRED" : `INSTABOX_ERR_${result.statusCode || 500}`,
+        errorMessage: auto ? null : result.error,
+        attemptCount: auto && result.deferred ? sql`greatest(${adTranscripts.attemptCount} - 1, 0)` : undefined,
         updatedAt: new Date(),
       }).where(and(target, eq(adTranscripts.status, "processing")));
+      if (auto) {
+        finalStatus = result.deferred ? "deferred" : "failed";
+        return NextResponse.json({ status: finalStatus });
+      }
       return NextResponse.json({ error: result.error }, { status: result.statusCode || 500 });
     }
 
@@ -131,7 +136,11 @@ export async function handleTranscribeTask(req: Request | NextRequest) {
   } finally {
     if (admissionId && workspaceId && claimed) {
       await finishScriptPilotAdmission(admissionId, workspaceId, mediaHash, finalStatus);
-      console.info("[Script Pilot] Finished", { admissionId, adId, status: finalStatus });
+      if (finalStatus !== "deferred" && finalStatus !== "cancelled") {
+        await drainProductTranscriptionQueue().catch((error) => {
+          console.error("[Product Transcription] Could not dispatch next ad", error);
+        });
+      }
     }
     if (!auto) await forceReleaseLock(lockKey).catch(() => {});
   }

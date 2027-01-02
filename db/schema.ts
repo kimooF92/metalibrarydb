@@ -686,5 +686,21 @@ export const scriptTranscriptionAdmissions = pgTable("script_transcription_admis
   startedAt: timestamp("started_at", { withTimezone: true }),
 }, (table) => [
   index("idx_script_admissions_workspace_date").on(table.workspaceId, table.admittedAt),
+  index("idx_script_admissions_date").on(table.admittedAt),
   uniqueIndex("idx_script_admissions_one_active").on(sql`(true)`).where(sql`${table.status} in ('queued', 'running')`),
+]);
+
+export const productTranscriptionQueue = pgTable("product_transcription_queue", {
+  productId: uuid("product_id").primaryKey().references(() => scrapedProducts.id, { onDelete: "cascade" }),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  videoCount: integer("video_count").notNull(),
+  nextCheckAt: timestamp("next_check_at", { withTimezone: true }).defaultNow().notNull(),
+  afterAdId: uuid("after_ad_id"),
+  hasVideo: boolean("has_video").default(false).notNull(),
+  hasUnfinishedVideo: boolean("has_unfinished_video").default(false).notNull(),
+  latestTranscriptAt: timestamp("latest_transcript_at", { withTimezone: true }),
+  firstCompletedAt: timestamp("first_completed_at", { withTimezone: true }),
+}, (table) => [
+  index("idx_product_transcription_due").on(table.nextCheckAt, table.productId),
+  index("idx_product_transcription_completed").on(table.firstCompletedAt, table.workspaceId),
 ]);
