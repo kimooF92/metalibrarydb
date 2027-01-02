@@ -463,12 +463,81 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    const rows = await db
-      .select()
-      .from(subquery)
-      .orderBy(...outerOrderBy)
-      .limit(limit)
-      .offset(offset);
+    const isDefaultRecentFastPath =
+      (sortBy === "recently_observed" || sortBy === "last_seen_at") &&
+      sortOrder === "desc" &&
+      !smartPreset &&
+      !search &&
+      !brandDomainId &&
+      !trackedPageId &&
+      !sisterPageId &&
+      !isWatchlisted &&
+      !productId &&
+      minProductCreatives === 0 &&
+      excludePageIds.length === 0 &&
+      minDuplications <= 1 &&
+      minWinnerScore <= 0 &&
+      (!status || status === "all") &&
+      (!ctaText || ctaText === "all") &&
+      !dateFrom &&
+      !dateTo &&
+      minDaysRunning <= 0 &&
+      (!mediaType || mediaType === "all") &&
+      !includeArchived;
+
+    let rows: any[];
+    if (isDefaultRecentFastPath) {
+      const fastResult = await db.execute(sql`
+        SELECT
+          a.id,
+          a.ad_archive_id AS "adArchiveId",
+          a.page_id AS "pageId",
+          a.page_name AS "pageName",
+          a.started_running_on AS "startedRunningOn",
+          a.caption,
+          a.title,
+          a.cta_text AS "ctaText",
+          a.link_url AS "linkUrl",
+          a.product_id AS "productId",
+          a.media_type AS "mediaType",
+          a.media_urls AS "mediaUrls",
+          ${includeMedia ? sql`a.storyboard_urls AS "storyboardUrls",` : sql``}
+          a.thumbnail_url AS "thumbnailUrl",
+          a.thumbnail_storage_path AS "thumbnailStoragePath",
+          a.first_seen_at AS "firstSeenAt",
+          a.last_seen_at AS "lastSeenAt",
+          a.is_archived AS "isArchived",
+          a.archived_at AS "archivedAt",
+          a.created_at AS "createdAt",
+          a.updated_at AS "updatedAt",
+          COALESCE(lo.duplication_count, 1) AS "duplicationCount",
+          COALESCE(lo.is_active, CASE WHEN a.is_archived = true THEN false ELSE true END) AS "isActive",
+          COALESCE(lo.tracked_page_id, tp.id) AS "trackedPageId",
+          COALESCE(tp.display_name, a.page_name) AS "pageDisplayName"
+        FROM ads a
+        CROSS JOIN LATERAL (
+          SELECT ao.duplication_count, ao.is_active, ao.tracked_page_id
+          FROM ad_observations ao
+          WHERE ao.ad_id = a.id
+          ORDER BY ao.observed_at DESC
+          LIMIT 1
+        ) lo
+        INNER JOIN tracked_pages tp ON tp.id = lo.tracked_page_id
+        WHERE tp.workspace_id = ${activeWorkspace.id}::uuid
+          AND (a.is_archived = false OR a.is_archived IS NULL)
+        ORDER BY a.last_seen_at DESC, a.started_running_on DESC, a.id DESC
+        LIMIT ${limit}
+        OFFSET ${offset}
+      `);
+      rows = (fastResult as any).rows ?? (Array.isArray(fastResult) ? fastResult : []);
+    } else {
+      rows = await db
+        .select()
+        .from(subquery)
+        .orderBy(...outerOrderBy)
+        .limit(limit)
+        .offset(offset);
+    }
 
     // Count total matching distinct ads safely
     let total = 0;

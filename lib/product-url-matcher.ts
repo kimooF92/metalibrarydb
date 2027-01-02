@@ -371,13 +371,7 @@ export async function syncMatchedProductsAndBackfillPageAds(params: {
 
   try {
     const pageAdFilters = [
-      inArray(
-        ads.id,
-        db
-          .select({ adId: adObservations.adId })
-          .from(adObservations)
-          .where(eq(adObservations.trackedPageId, trackedPageId))
-      ),
+      sql`${ads.id} = ANY(ARRAY(SELECT ${adObservations.adId} FROM ${adObservations} WHERE ${adObservations.trackedPageId} = ${trackedPageId}))`,
     ];
     if (validPageId) {
       pageAdFilters.push(eq(ads.pageId, validPageId));
