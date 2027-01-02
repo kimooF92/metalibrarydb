@@ -31,6 +31,21 @@ function dailyAttemptLimit() {
   return Number.isInteger(limit) && limit > 0 ? Math.min(limit, 250) : 120;
 }
 
+function dailyProductCoverage(database: DB | PilotTransaction, workspaceId: string | undefined) {
+  return database.select({
+    completedToday: sql<number>`count(*)::int`,
+    withSpeechToday: sql<number>`count(*) filter (where exists (
+      select 1 from ads a join ad_transcripts t on t.ad_id = a.id
+      where a.product_id = ${products.productId} and a.media_type = 'video'
+        and t.model_version = ${model} and t.status = 'completed' and nullif(t.full_text, '') is not null
+        and ${observedInWorkspace(sql`a.id`, products.workspaceId)}
+    ))::int`,
+  }).from(products).where(and(
+    workspaceId ? eq(products.workspaceId, workspaceId) : undefined,
+    sql`${products.firstCompletedAt} >= ${dayStart}`,
+  ));
+}
+
 async function copyPilotResult(tx: PilotTransaction, workspaceId: string, mediaHash: string, adIds: string[]) {
   if (!adIds.length || !mediaHash.startsWith("video_sha256_")) return [];
   const targets = sql.join(adIds.map((id) => sql`${id}::uuid`), sql`, `);
@@ -195,10 +210,9 @@ async function claimNext(workspaceId: string | undefined): Promise<Outcome> {
       .where(sql`${admissions.admittedAt} >= ${dayStart}`);
     if (budget.used >= dailyAttemptLimit()) return { kind: "budget" };
     const workspaceFilter = workspaceId ? eq(products.workspaceId, workspaceId) : undefined;
-    const [coverage] = await tx.select({ completed: sql<number>`count(*)::int` }).from(products)
-      .where(and(workspaceFilter, sql`${products.firstCompletedAt} >= ${dayStart}`));
+    const [coverage] = await dailyProductCoverage(tx, workspaceId);
     // Spend every fifth dispatch on the oldest work even while pursuing the daily product target.
-    const preferShortProducts = coverage.completed < DAILY_PRODUCT_TARGET && budget.used % 5 !== 4;
+    const preferShortProducts = coverage.withSpeechToday < DAILY_PRODUCT_TARGET && budget.used % 5 !== 4;
     const [product] = await tx.select({
       productId: products.productId, workspaceId: products.workspaceId, afterAdId: products.afterAdId,
       hasVideo: products.hasVideo, hasUnfinishedVideo: products.hasUnfinishedVideo,
@@ -246,9 +260,8 @@ export async function runProductTranscriptionSchedule() {
   for (const scope of scopes) await discoverTranscriptionProducts(scope.id);
   const status = await drainProductTranscriptionQueue();
   const mediaRecovery = await recoverProductTranscriptionMedia(workspaceId).catch(() => "unavailable");
-  const [coverage] = await db.select({ completedToday: sql<number>`count(*)::int` }).from(products)
-    .where(and(workspaceId ? eq(products.workspaceId, workspaceId) : undefined, sql`${products.firstCompletedAt} >= ${dayStart}`));
-  return { status, mediaRecovery, completedToday: coverage.completedToday, target: DAILY_PRODUCT_TARGET };
+  const [coverage] = await dailyProductCoverage(db, workspaceId);
+  return { status, mediaRecovery, ...coverage, target: DAILY_PRODUCT_TARGET };
 }
 
 export async function runScriptPilot(workspaceId: string | null | undefined, scope: Scope) {
